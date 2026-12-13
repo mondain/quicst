@@ -7,6 +7,8 @@ Unreleased
 Added
   - WebTransport over HTTP/3 (drafts 02, 16 and 17) on the server side of the C API:
     enable_webtransport, QS_EV_WT_REQUEST and qs_wt_draft/get/accept/reject.
+  - WebTransport in the Java bindings: on when the ALPN list has h3, with
+    QuicstServer.configureWebTransportNative(acceptedPaths, allowedOrigins).
 
 Fixed
   - A stream held back by the connection flow control window now resumes when the peer raises it.

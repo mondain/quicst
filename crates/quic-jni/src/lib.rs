@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
 
-use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString, JValue};
+use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JObjectArray, JString, JValue};
 use jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jint, jlong, jlongArray};
 use jni::{JNIEnv, JavaVM};
 use quic_capi::*;
@@ -46,6 +46,9 @@ struct Settings {
     rtt_delta: i64,
     /// "ip:port" servers tell clients to move to after the handshake.
     preferred_addr: Option<String>,
+    /// What WebTransport session requests to accept (with `h3` in `alpn`).
+    wt_paths: Vec<String>,
+    wt_origins: Vec<String>,
     /// (index, count) of the next server in a `SO_REUSEPORT` worker group; consumed by the next create.
     worker: Option<(u32, u32)>,
 }
@@ -64,8 +67,48 @@ static SETTINGS: Mutex<Settings> = Mutex::new(Settings {
     pacing_delta: 0,
     rtt_delta: 0,
     preferred_addr: None,
+    wt_paths: Vec::new(),
+    wt_origins: Vec::new(),
     worker: None,
 });
+
+// ---- WebTransport requests ------------------------------------------------------------------
+
+/// The requests a server takes, as configured when it was created.
+#[derive(Default)]
+struct WtPolicy {
+    paths: Vec<String>,
+    origins: Vec<String>,
+    /// The server's ALPN list: the application protocols it speaks, and `h3`.
+    supported: Vec<String>,
+}
+
+/// Whether to accept a session request: the protocol to name, or the HTTP status to refuse with.
+/// `origin` is empty when the client sent none (not a browser); `offered` is comma separated.
+fn decide(
+    path: &str,
+    origin: &str,
+    offered: &str,
+    paths: &[String],
+    origins: &[String],
+    supported: &[String],
+) -> Result<Option<String>, u16> {
+    let path = path.split('?').next().unwrap_or(path);
+    if !paths.iter().any(|p| p == path) {
+        return Err(404);
+    }
+    if !origin.is_empty() && !origins.iter().any(|o| o == "*" || o == origin) {
+        return Err(403);
+    }
+    if offered.is_empty() {
+        return Ok(None);
+    }
+    offered
+        .split(',')
+        .find(|p| *p != "h3" && supported.iter().any(|s| s == p))
+        .map(|p| Some(p.to_string()))
+        .ok_or(400)
+}
 
 // ---- shared state ---------------------------------------------------------------------------
 
@@ -146,6 +189,7 @@ struct Server {
     net_thread: OnceLock<ThreadId>,
     /// An outbound client endpoint with a single connection: the thread ends with it.
     oneshot: bool,
+    wt: WtPolicy,
 }
 
 impl Drop for Server {
@@ -535,10 +579,17 @@ fn clear_exception(env: &mut JNIEnv) {
     }
 }
 
-fn cb_established(env: &mut JNIEnv, cb: &GlobalRef, sid: i64, alpn: &str, remote: Option<&str>) {
+fn cb_established(
+    env: &mut JNIEnv,
+    cb: &GlobalRef,
+    sid: i64,
+    (kind, path): (&str, &str),
+    alpn: &str,
+    remote: Option<&str>,
+) {
     let _ = env.with_local_frame(16, |env| -> jni::errors::Result<()> {
-        let ty = env.new_string("native")?;
-        let path = env.new_string("/")?;
+        let ty = env.new_string(kind)?;
+        let path = env.new_string(path)?;
         let a = env.new_string(alpn)?;
         let r = match remote {
             Some(r) => JObject::from(env.new_string(r)?),
@@ -677,6 +728,51 @@ fn read_stream(env: &mut JNIEnv, cb: &GlobalRef, s: &Session, stream: u64, buf: 
     }
 }
 
+fn wt_text(ep: *mut QsEndpoint, conn: u64, field: c_int) -> Option<String> {
+    // A request's headers fit in one 16 KiB HTTP/3 frame.
+    let mut b = vec![0 as c_char; 16 * 1024 + 1];
+    if unsafe { qs_wt_get(ep, conn, field, b.as_mut_ptr(), b.len()) } < 0 {
+        return None;
+    }
+    Some(
+        unsafe { CStr::from_ptr(b.as_ptr()) }
+            .to_string_lossy()
+            .into_owned(),
+    )
+}
+
+/// Accept or refuse a session request by the server's policy.
+fn answer_wt(ep: *mut QsEndpoint, conn: u64, policy: &WtPolicy) {
+    let text = |field| wt_text(ep, conn, field);
+    let (Some(path), Some(origin), Some(offered)) =
+        (text(QS_WT_PATH), text(QS_WT_ORIGIN), text(QS_WT_OFFERED))
+    else {
+        // The client is gone.
+        return;
+    };
+    let verdict = decide(
+        &path,
+        &origin,
+        &offered,
+        &policy.paths,
+        &policy.origins,
+        &policy.supported,
+    );
+    match verdict {
+        Ok(protocol) => {
+            let protocol = protocol.and_then(|p| CString::new(p).ok());
+            let p = protocol.as_ref().map_or(std::ptr::null(), |p| p.as_ptr());
+            unsafe { qs_wt_accept(ep, conn, p) };
+        }
+        Err(status) => {
+            eprintln!(
+                "quicst-jni: refused a WebTransport request ({status}): path {path:?}, origin {origin:?}"
+            );
+            unsafe { qs_wt_reject(ep, conn, status) };
+        }
+    }
+}
+
 fn handle_event(env: &mut JNIEnv, cb: &GlobalRef, ev: QsEvent, buf: &mut [u8]) {
     match ev.kind {
         QS_EV_ACCEPTED => {
@@ -708,14 +804,25 @@ fn handle_event(env: &mut JNIEnv, cb: &GlobalRef, ev: QsEvent, buf: &mut [u8]) {
             if !first {
                 return;
             }
-            let mut a = [0 as c_char; 64];
-            let rc = unsafe { qs_conn_alpn(ep, ev.conn, a.as_mut_ptr(), a.len()) };
-            let alpn = if rc >= 0 {
-                unsafe { CStr::from_ptr(a.as_ptr()) }
-                    .to_string_lossy()
-                    .into_owned()
+            // A WebTransport session is named by its path and the protocol chosen for it; a
+            // raw QUIC connection by its ALPN.
+            let (kind, path, alpn) = if unsafe { qs_wt_draft(ep, ev.conn) } > 0 {
+                (
+                    "webtransport",
+                    wt_text(ep, ev.conn, QS_WT_PATH).unwrap_or_default(),
+                    wt_text(ep, ev.conn, QS_WT_PROTOCOL).unwrap_or_default(),
+                )
             } else {
-                String::new()
+                let mut a = [0 as c_char; 64];
+                let rc = unsafe { qs_conn_alpn(ep, ev.conn, a.as_mut_ptr(), a.len()) };
+                let alpn = if rc >= 0 {
+                    unsafe { CStr::from_ptr(a.as_ptr()) }
+                        .to_string_lossy()
+                        .into_owned()
+                } else {
+                    String::new()
+                };
+                ("native", "/".to_string(), alpn)
             };
             let mut pa = [0 as c_char; 64];
             let remote =
@@ -728,7 +835,12 @@ fn handle_event(env: &mut JNIEnv, cb: &GlobalRef, ev: QsEvent, buf: &mut [u8]) {
                 } else {
                     None
                 };
-            cb_established(env, cb, s.id, &alpn, remote.as_deref());
+            cb_established(env, cb, s.id, (kind, &path), &alpn, remote.as_deref());
+        }
+        QS_EV_WT_REQUEST => {
+            if let Some((ep, server)) = with_net(|n| (n.ep, n.server.clone())) {
+                answer_wt(ep, ev.conn, &server.wt);
+            }
         }
         QS_EV_STREAM_OPENED | QS_EV_STREAM_READABLE => {
             if let Some(s) = with_net(|n| n.by_conn.get(&ev.conn).cloned()).flatten() {
@@ -939,6 +1051,23 @@ fn jstr(env: &mut JNIEnv, s: &JString) -> Option<String> {
     env.get_string(s).ok().map(Into::into)
 }
 
+/// A Java `String[]` without its nulls.
+fn jstrings(env: &mut JNIEnv, a: &JObjectArray) -> Option<Vec<String>> {
+    if a.is_null() {
+        return Some(Vec::new());
+    }
+    let n = env.get_array_length(a).ok()?;
+    let mut out = Vec::new();
+    for i in 0..n {
+        let item = JString::from(env.get_object_array_element(a, i).ok()?);
+        if !item.is_null() {
+            out.push(jstr(env, &item)?);
+            env.delete_local_ref(item).ok()?;
+        }
+    }
+    Some(out)
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_org_red5_server_net_quicst_QuicstServer_initRuntimeNative(
     _env: JNIEnv,
@@ -979,6 +1108,30 @@ pub extern "system" fn Java_org_red5_server_net_quicst_QuicstServer_configureNat
         s.max_data = max_data.max(0) as u64;
         s.max_stream_data = max_stream_data.max(0) as u64;
         s.max_streams = max_streams.max(0) as u64;
+        JNI_TRUE
+    }))
+    .unwrap_or(JNI_FALSE)
+}
+
+/// Which WebTransport session requests the next server accepts: the paths (without query) and
+/// the `Origin` values, `*` allowing any. A request without `Origin` is allowed.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_red5_server_net_quicst_QuicstServer_configureWebTransportNative(
+    mut env: JNIEnv,
+    _class: JClass,
+    accepted_paths: JObjectArray,
+    allowed_origins: JObjectArray,
+) -> jboolean {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let (Some(paths), Some(origins)) = (
+            jstrings(&mut env, &accepted_paths),
+            jstrings(&mut env, &allowed_origins),
+        ) else {
+            return JNI_FALSE;
+        };
+        let mut s = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+        s.wt_paths = paths;
+        s.wt_origins = origins;
         JNI_TRUE
     }))
     .unwrap_or(JNI_FALSE)
@@ -1050,6 +1203,12 @@ pub extern "system" fn Java_org_red5_server_net_quicst_QuicstServer_createServer
             enable_webtransport: 0,
         };
         unsafe { qs_config_default(&mut cfg) };
+        let policy = WtPolicy {
+            paths: set.wt_paths.clone(),
+            origins: set.wt_origins.clone(),
+            supported: set.alpn.split(',').map(|p| p.trim().to_string()).collect(),
+        };
+        cfg.enable_webtransport = c_int::from(policy.supported.iter().any(|p| p == "h3"));
         cfg.preferred_addr = pref_c.as_ref().map_or(std::ptr::null(), |c| c.as_ptr());
         // QUICST_CONGESTION_CONTROL=newreno|cubic|bbr picks the algorithm for every connection
         // this server accepts (the Java settings do not carry it yet).
@@ -1130,6 +1289,7 @@ pub extern "system" fn Java_org_red5_server_net_quicst_QuicstServer_createServer
             thread: Mutex::new(None),
             net_thread: OnceLock::new(),
             oneshot: false,
+            wt: policy,
         });
         servers(|m| m.insert(id, server.clone()));
         let s2 = server.clone();
@@ -1904,6 +2064,7 @@ pub extern "system" fn Java_org_red5_server_net_quicst_QuicstClient_connectNativ
             thread: Mutex::new(None),
             net_thread: OnceLock::new(),
             oneshot: true,
+            wt: WtPolicy::default(),
         });
         let sess = Arc::new(Session {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
@@ -1937,4 +2098,73 @@ pub extern "system" fn Java_org_red5_server_net_quicst_QuicstClient_connectNativ
         }
     }))
     .unwrap_or(-1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn req(path: &str, origin: Option<&str>, protocols: &[&str]) -> (String, String, String) {
+        (
+            path.into(),
+            origin.unwrap_or("").into(),
+            protocols.join(","),
+        )
+    }
+
+    fn list(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn run(
+        r: (String, String, String),
+        paths: &[&str],
+        origins: &[&str],
+    ) -> Result<Option<String>, u16> {
+        let supported = list(&["h3", "moqt-18", "moqt-17"]);
+        decide(&r.0, &r.1, &r.2, &list(paths), &list(origins), &supported)
+    }
+
+    #[test]
+    fn an_unknown_path_is_404() {
+        assert_eq!(run(req("/other", None, &[]), &["/moq"], &[]), Err(404));
+        // Nothing configured accepts nothing.
+        assert_eq!(run(req("/moq", None, &[]), &[], &[]), Err(404));
+    }
+
+    #[test]
+    fn the_query_is_not_part_of_the_path() {
+        assert_eq!(
+            run(req("/moq?token=a", None, &[]), &["/moq"], &[]),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn an_origin_must_be_allowed_and_none_is_allowed() {
+        let bad = Some("https://evil.test");
+        let good = Some("https://app.test");
+        let origins = ["https://app.test"];
+        assert_eq!(run(req("/moq", bad, &[]), &["/moq"], &origins), Err(403));
+        assert_eq!(run(req("/moq", good, &[]), &["/moq"], &origins), Ok(None));
+        assert_eq!(run(req("/moq", bad, &[]), &["/moq"], &["*"]), Ok(None));
+        assert_eq!(run(req("/moq", bad, &[]), &["/moq"], &[]), Err(403));
+        assert_eq!(run(req("/moq", None, &[]), &["/moq"], &origins), Ok(None));
+    }
+
+    #[test]
+    fn the_first_offered_protocol_we_speak_is_chosen() {
+        let r = req("/moq", None, &["moqt-99", "moqt-17", "moqt-18"]);
+        assert_eq!(run(r, &["/moq"], &[]), Ok(Some("moqt-17".into())));
+    }
+
+    #[test]
+    fn offers_with_nothing_in_common_are_400() {
+        assert_eq!(
+            run(req("/moq", None, &["moqt-99"]), &["/moq"], &[]),
+            Err(400)
+        );
+        // The HTTP/3 ALPN is not an application protocol.
+        assert_eq!(run(req("/moq", None, &["h3"]), &["/moq"], &[]), Err(400));
+    }
 }
