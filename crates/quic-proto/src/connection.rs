@@ -1126,6 +1126,11 @@ impl Connection {
         self.peer.as_ref()?.max_datagram_frame_size.map(|v| v.get())
     }
 
+    /// Whether the peer offered reliable stream reset (RESET_STREAM_AT).
+    pub fn peer_reliable_reset(&self) -> bool {
+        self.peer.as_ref().is_some_and(|p| p.reset_stream_at)
+    }
+
     /// Ping after this long without hearing from the peer; zero turns keepalive off.
     pub fn set_keep_alive(&mut self, interval: Duration) {
         self.cfg.keep_alive_interval = interval;

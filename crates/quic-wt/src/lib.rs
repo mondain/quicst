@@ -6,6 +6,7 @@ pub mod code;
 mod connect;
 mod huffman;
 mod qpack;
+mod session;
 mod settings;
 mod static_table;
 mod wire;
@@ -13,6 +14,7 @@ mod wire;
 pub use capsule::Capsule;
 pub use code::{app_to_h3, h3_to_app};
 pub use connect::{Request, Response};
+pub use session::{ConnectRequest, Session, WtError, WtEvent};
 pub use settings::Settings;
 
 /// The WebTransport draft a session speaks.

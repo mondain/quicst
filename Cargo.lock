@@ -705,8 +705,10 @@ version = "0.1.0"
 name = "quic-wt"
 version = "0.1.0"
 dependencies = [
+ "quic-harness",
  "quic-proto",
  "quic-wire",
+ "rustls",
 ]
 
 [[package]]
