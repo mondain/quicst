@@ -722,6 +722,8 @@ pub struct Connection {
     scratch_lost: Vec<SentPacket>,
     // flow control
     send_max_data: u64,
+    /// Streams dropped from the send queue for lack of connection credit.
+    conn_blocked: BTreeSet<u64>,
     data_sent: u64,
     recv_max_data: u64,
     data_received: u64,
@@ -962,6 +964,7 @@ impl Connection {
             scratch_acked: Vec::new(),
             scratch_lost: Vec::new(),
             send_max_data: 0,
+            conn_blocked: BTreeSet::new(),
             data_sent: 0,
             recv_max_data: cfg.initial_max_data,
             data_received: 0,
@@ -1659,7 +1662,14 @@ impl Connection {
             Frame::DataBlocked(_)
             | Frame::StreamDataBlocked { .. }
             | Frame::StreamsBlocked { .. } => {}
-            Frame::MaxData(v) => self.send_max_data = self.send_max_data.max(v.get()),
+            Frame::MaxData(v) => {
+                if v.get() > self.send_max_data {
+                    self.send_max_data = v.get();
+                    for id in std::mem::take(&mut self.conn_blocked) {
+                        self.enqueue_send(id);
+                    }
+                }
+            }
             Frame::MaxStreamData { id, max } => {
                 let id = id.get();
                 if let Some(s) = self.streams.get_mut(&id).and_then(|s| s.send.as_mut()) {
@@ -3673,6 +3683,10 @@ impl Connection {
             }
             let credit = h.max.saturating_sub(h.buf.sent()).min(conn_credit);
             if !h.buf.has_pending(credit) {
+                // Held back by the connection window alone: MAX_DATA must bring it back.
+                if h.buf.has_pending(h.max.saturating_sub(h.buf.sent())) {
+                    self.conn_blocked.insert(id);
+                }
                 continue;
             }
             let idsz = VarInt::new(id).map_or(8, VarInt::size);
@@ -3714,6 +3728,9 @@ impl Connection {
             if more {
                 h.queued = true;
                 self.send_q.push_back(h.prio, id);
+            } else if h.buf.has_pending(h.max.saturating_sub(h.buf.sent())) {
+                // Only the connection window stopped it (see above).
+                self.conn_blocked.insert(id);
             }
             if self.cfg.stream_drained_events && h.buf.drained() {
                 self.events.push_back(Event::StreamDrained(id));

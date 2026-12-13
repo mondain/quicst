@@ -5,6 +5,8 @@ Unreleased
 ----------
 
 Fixed
+  - A stream held back by the connection flow control window now resumes when the peer raises it.
+    Before, it stalled until the application wrote to it again.
   - Reliable stream reset is now negotiated with peers that follow drafts -09 and later: their
     transport parameter (0x1d) is sent and accepted alongside the draft-07 one.
 
