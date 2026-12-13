@@ -427,10 +427,11 @@ fn build(cfg: &QsConfig, server: bool) -> Result<QsEndpoint, String> {
     pcfg.max_datagram_frame_size =
         (cfg.max_datagram_size != 0).then_some(u64::from(cfg.max_datagram_size));
     let enable_wt = server && cfg.enable_webtransport != 0;
-    if enable_wt {
-        if !alpns.iter().any(|a| a == b"h3") {
-            return Err("enable_webtransport needs h3 in alpn".into());
-        }
+    if enable_wt && !alpns.iter().any(|a| a == b"h3") {
+        return Err("enable_webtransport needs h3 in alpn".into());
+    }
+    // A client that offers h3 may be asked for a session with qs_wt_connect.
+    if enable_wt || (!server && alpns.iter().any(|a| a == b"h3")) {
         pcfg.max_datagram_frame_size.get_or_insert(1200);
         pcfg.reliable_reset = true;
     }
@@ -540,10 +541,10 @@ impl QsEndpoint {
         let mut touched = Vec::new();
         while let Some((h, ev)) = self.ep.poll_event() {
             let conn = h.to_u64() + 1;
-            if self.enable_wt {
+            if self.enable_wt || self.wt.contains_key(&conn) {
                 let now = self.now();
                 if let Some(c) = self.ep.connection(h) {
-                    if !self.wt.contains_key(&conn) && c.alpn() == Some(b"h3") {
+                    if self.enable_wt && !self.wt.contains_key(&conn) && c.alpn() == Some(b"h3") {
                         self.wt.insert(conn, wt::Wt::server());
                     }
                     if let Some(w) = self.wt.get_mut(&conn) {
@@ -1108,23 +1109,35 @@ pub unsafe extern "C" fn qs_connect(
             e.last_error = "bad server name".into();
             return 0;
         };
-        let now = e.now();
+        e.connect_to(a, name, tls)
+    })
+}
+
+impl QsEndpoint {
+    /// Start a client connection; its id, or 0 with `last_error` set.
+    fn connect_to(
+        &mut self,
+        addr: SocketAddr,
+        name: ServerName<'static>,
+        tls: Arc<rustls::ClientConfig>,
+    ) -> u64 {
+        let now = self.now();
         let label = format!("{name:?}");
-        let result = match e.tokens.get(&label).cloned() {
-            Some(t) => e.ep.connect_with_token(now, a, tls, name, t),
-            None => e.ep.connect(now, a, tls, name),
+        let result = match self.tokens.get(&label).cloned() {
+            Some(t) => self.ep.connect_with_token(now, addr, tls, name, t),
+            None => self.ep.connect(now, addr, tls, name),
         };
         match result {
             Ok(h) => {
-                e.names.insert(h.to_u64() + 1, label);
+                self.names.insert(h.to_u64() + 1, label);
                 h.to_u64() + 1
             }
             Err(x) => {
-                e.last_error = x.to_string();
+                self.last_error = x.to_string();
                 0
             }
         }
-    })
+    }
 }
 
 /// Next event, if any. Returns 1 and fills `out`, or 0.

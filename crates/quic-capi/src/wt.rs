@@ -2,22 +2,108 @@
 //! become the ordinary `QS_EV_*` events, and the stream and datagram functions go through it.
 
 use super::*;
-use quic_wt::{Session, WtError, WtEvent};
+use quic_wt::{ConnectRequest, Session, WtError, WtEvent};
 
 /// The C API's state of one WebTransport connection.
 pub(crate) struct Wt {
     pub session: Session,
     /// How the session ended: what `QS_EV_CLOSED` will say once the connection is gone.
     closed: Option<(u64, u32, String)>,
+    established: bool,
 }
 
 impl Wt {
     pub fn server() -> Self {
+        Self::new(Session::server())
+    }
+
+    fn client(request: ConnectRequest) -> Self {
+        Self::new(Session::client(request))
+    }
+
+    fn new(session: Session) -> Self {
         Self {
-            session: Session::server(),
+            session,
             closed: None,
+            established: false,
         }
     }
+}
+
+/// A request value that can go on the wire as it is.
+fn visible(s: &str) -> bool {
+    s.bytes().all(|b| b.is_ascii_graphic())
+}
+
+/// Connect to `addr` and ask for a WebTransport session at `path` on `server_name`, offering h3
+/// only. `origin` and `protocols` (comma separated, most wanted first) may be null. The
+/// endpoint's `alpn` must contain h3. Returns the connection id, or 0 on error.
+/// `QS_EV_CONNECTED` says the server accepted; a refusal is `QS_EV_CLOSED`, its status in the
+/// close reason.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qs_wt_connect(
+    e: *mut QsEndpoint,
+    addr: *const c_char,
+    server_name: *const c_char,
+    path: *const c_char,
+    origin: *const c_char,
+    protocols: *const c_char,
+) -> u64 {
+    guard!(0, {
+        let Some(e) = (unsafe { ep(e) }) else {
+            return 0;
+        };
+        let Some(tls) = e.client_tls.clone() else {
+            e.last_error = "not a client endpoint".into();
+            return 0;
+        };
+        if !e.alpns.iter().any(|a| a == b"h3") {
+            e.last_error = "qs_wt_connect needs h3 in alpn".into();
+            return 0;
+        }
+        let Some(addr) = unsafe { cstr(addr) }.and_then(|s| s.parse::<SocketAddr>().ok()) else {
+            e.last_error = "bad address".into();
+            return 0;
+        };
+        let host = unsafe { cstr(server_name) }.unwrap_or_default();
+        let Ok(name) = ServerName::try_from(host.to_string()) else {
+            e.last_error = "bad server name".into();
+            return 0;
+        };
+        let Some(path) = unsafe { cstr(path) }.filter(|p| p.starts_with('/') && visible(p)) else {
+            e.last_error = "path must start with / and be visible ASCII".into();
+            return 0;
+        };
+        let origin = unsafe { cstr(origin) };
+        let offered: Vec<String> = unsafe { cstr(protocols) }
+            .unwrap_or_default()
+            .split(',')
+            .filter(|p| !p.is_empty())
+            .map(String::from)
+            .collect();
+        if !origin.is_none_or(visible) || !offered.iter().all(|p| visible(p)) {
+            e.last_error = "origin and protocols must be visible ASCII".into();
+            return 0;
+        }
+        let authority = if host.contains(':') {
+            format!("[{host}]:{}", addr.port())
+        } else {
+            format!("{host}:{}", addr.port())
+        };
+        let request = ConnectRequest {
+            authority,
+            path: path.into(),
+            origin: origin.map(String::from),
+            protocols: offered,
+        };
+        let mut tls = (*tls).clone();
+        tls.alpn_protocols = vec![b"h3".to_vec()];
+        let conn = e.connect_to(addr, name, Arc::new(tls));
+        if conn != 0 {
+            e.wt.insert(conn, Wt::client(request));
+        }
+        conn
+    })
 }
 
 impl QsEndpoint {
@@ -33,7 +119,10 @@ impl QsEndpoint {
         while let Some(ev) = w.session.poll_event() {
             let (kind, stream, code) = match ev {
                 WtEvent::Requested => (QS_EV_WT_REQUEST, 0, 0),
-                WtEvent::Established => (QS_EV_CONNECTED, 0, 0),
+                WtEvent::Established => {
+                    w.established = true;
+                    (QS_EV_CONNECTED, 0, 0)
+                }
                 WtEvent::StreamOpened(s) => (QS_EV_STREAM_OPENED, s, 0),
                 WtEvent::StreamReadable(s) => (QS_EV_STREAM_READABLE, s, 0),
                 WtEvent::StreamReset(s, c) => (QS_EV_STREAM_RESET, s, u64::from(c)),
@@ -133,16 +222,20 @@ pub unsafe extern "C" fn qs_wt_get(
         let Some(w) = e.wt.get(&conn) else {
             return QS_ERR_STATE;
         };
-        let Some(r) = w.session.request() else {
-            return QS_ERR_STATE;
-        };
+        let request = w.session.request();
         let value = match field {
-            QS_WT_PATH => r.path.clone(),
-            QS_WT_AUTHORITY => r.authority.clone(),
-            QS_WT_ORIGIN => r.origin.clone().unwrap_or_default(),
-            QS_WT_OFFERED => r.protocols.join(","),
-            QS_WT_PROTOCOL => w.session.protocol().unwrap_or_default().to_string(),
+            QS_WT_PROTOCOL => w.session.protocol().map(String::from),
+            QS_WT_PATH => request.map(|r| r.path.clone()),
+            QS_WT_AUTHORITY => request.map(|r| r.authority.clone()),
+            QS_WT_ORIGIN => request.map(|r| r.origin.clone().unwrap_or_default()),
+            QS_WT_OFFERED => request.map(|r| r.protocols.join(",")),
             _ => return QS_ERR_ARG,
+        };
+        // A client has no request to read back, and no protocol before the server answers.
+        let Some(value) = value.or_else(|| {
+            (field == QS_WT_PROTOCOL && (request.is_some() || w.established)).then(String::new)
+        }) else {
+            return QS_ERR_STATE;
         };
         put_str(&value, buf, cap)
     })

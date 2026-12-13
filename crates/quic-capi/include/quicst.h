@@ -189,6 +189,13 @@ int qs_wt_get(qs_endpoint *ep, uint64_t conn, int field, char *buf, size_t cap);
 int qs_wt_accept(qs_endpoint *ep, uint64_t conn, const char *protocol);
 /* Refuse with an HTTP status (300 to 599, else QS_ERR_ARG); the connection then closes. */
 int qs_wt_reject(qs_endpoint *ep, uint64_t conn, uint16_t status);
+/* Client: connect and ask for a session at `path`, offering h3 only; `origin` and `protocols`
+ * (comma separated, most wanted first) may be NULL. The endpoint's "alpn" must contain "h3".
+ * Returns the connection id, or 0 (see qs_last_error). QS_EV_CONNECTED says the server accepted;
+ * a refusal is QS_EV_CLOSED with the HTTP status in the close reason. QS_WT_PROTOCOL reads the
+ * protocol the server chose; the other QS_WT_* texts are the server's only. Speaks 16 and 17. */
+uint64_t qs_wt_connect(qs_endpoint *ep, const char *addr, const char *server_name,
+                       const char *path, const char *origin, const char *protocols);
 
 /* 1 when no stream holds send-side work (every written byte, FIN and reset acknowledged), 0 when
  * some does, negative on error. Datagrams are not counted. Walks the streams: for occasional use. */
