@@ -762,6 +762,8 @@ fn answer_wt(ep: *mut QsEndpoint, conn: u64, policy: &WtPolicy) {
         Ok(protocol) => {
             let protocol = protocol.and_then(|p| CString::new(p).ok());
             let p = protocol.as_ref().map_or(std::ptr::null(), |p| p.as_ptr());
+            let draft = unsafe { qs_wt_draft(ep, conn) };
+            eprintln!("quicst-jni: WebTransport session (draft-{draft:02}) on {path:?}");
             unsafe { qs_wt_accept(ep, conn, p) };
         }
         Err(status) => {
