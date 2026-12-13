@@ -211,3 +211,68 @@ fn a_client_refuses_a_server_without_webtransport() {
             .any(|e| matches!(e, Event::Closed(r) if r.code == 0x212c_0d48))
     }));
 }
+
+/// A WebTransport client whose request the raw server peer has received but not answered.
+fn awaiting_answer() -> Net {
+    let mut net = Net::new(Some(Session::client(connect_request())), None);
+    assert!(net.until(|n| {
+        n.server
+            .as_ref()
+            .is_some_and(|s| s.raw.contains(&Event::Connected))
+    }));
+    let mut settings = Vec::new();
+    Settings::server().encode(&mut settings);
+    let s = net.server();
+    let control = s.conn.open_stream(Dir::Uni).unwrap();
+    s.conn.stream_write(control, &settings).unwrap();
+    assert!(net.until(|n| {
+        n.server
+            .as_ref()
+            .unwrap()
+            .raw
+            .contains(&Event::StreamReadable(0))
+    }));
+    net
+}
+
+/// Well inside the idle timeout, which a keep-alive would hold off for good.
+fn client_fails_promptly(net: &mut Net) {
+    let start = net.now;
+    assert!(net.until(|n| n.client.events.iter().any(|e| closed_with(e, "refused"))));
+    assert!(net.now.as_micros() - start.as_micros() < 5_000_000);
+    assert!(net.until(|n| n.client.conn.is_closed()));
+}
+
+#[test]
+fn a_reset_request_stream_fails_the_client() {
+    let mut net = awaiting_answer();
+    net.server().conn.stream_reset(0, 0x10b).unwrap();
+    client_fails_promptly(&mut net);
+}
+
+#[test]
+fn a_stopped_request_stream_fails_the_client() {
+    let mut net = awaiting_answer();
+    net.server().conn.stream_stop_sending(0, 0x10b).unwrap();
+    client_fails_promptly(&mut net);
+}
+
+#[test]
+fn a_client_abandoning_its_request_ends_the_server_session() {
+    let mut net = Net::raw_client();
+    net.raw_control(Settings::client());
+    let connect = net.raw_connect("webtransport-h3");
+    assert!(net.until(requested));
+    net.client.conn.stream_reset(connect, 0x10c).unwrap();
+    assert!(net.until(|n| {
+        n.server
+            .as_ref()
+            .unwrap()
+            .events
+            .iter()
+            .any(|e| closed_with(e, "CONNECT"))
+    }));
+    let s = net.server();
+    let session = s.session.as_mut().unwrap();
+    assert_eq!(session.accept(&mut s.conn, None), Err(WtError::State));
+}

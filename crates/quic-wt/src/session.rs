@@ -531,7 +531,7 @@ impl Session {
             }
             Event::StreamReadable(id) => self.read(conn, now, id),
             Event::StreamReset(id, code) => self.on_reset(conn, id, code),
-            Event::StreamStopped(id, code) => self.on_stopped(id, code),
+            Event::StreamStopped(id, code) => self.on_stopped(conn, id, code),
             Event::StreamClosed(id) => {
                 self.closed.push(id);
                 Ok(())
@@ -654,7 +654,24 @@ impl Session {
         self.draft.and_then(|d| h3_to_app(d, code)).unwrap_or(0)
     }
 
+    /// A client still waiting for the answer to its request, which lives on stream `id`.
+    fn unanswered(&self, id: u64) -> bool {
+        !self.server && self.phase != Phase::Established && self.session_id == Some(id)
+    }
+
+    /// No answer is coming: the session never starts.
+    fn refused(&mut self, conn: &mut Connection, id: u64) {
+        self.streams.remove(&id);
+        let reason = "server refused the session: request stream reset or stopped";
+        self.terminate(conn, 0, reason.to_string(), false, true);
+    }
+
     fn on_reset(&mut self, conn: &mut Connection, id: u64, code: u64) -> Result<(), H3Error> {
+        // The stream has no record until the server's first byte arrives.
+        if self.unanswered(id) {
+            self.refused(conn, id);
+            return Ok(());
+        }
         match self.streams.get(&id).map(|r| r.kind) {
             Some(Kind::Control | Kind::QpackEncoder | Kind::QpackDecoder) => {
                 return Err(H3Error::new(
@@ -678,7 +695,12 @@ impl Session {
         Ok(())
     }
 
-    fn on_stopped(&mut self, id: u64, code: u64) -> Result<(), H3Error> {
+    fn on_stopped(&mut self, conn: &mut Connection, id: u64, code: u64) -> Result<(), H3Error> {
+        // With H3_NO_ERROR a response may still be on its way (RFC 9114 section 4.1.1).
+        if code != H3_NO_ERROR && self.unanswered(id) {
+            self.refused(conn, id);
+            return Ok(());
+        }
         if Some(id) == self.control_out {
             return Err(H3Error::new(
                 H3_CLOSED_CRITICAL_STREAM,
