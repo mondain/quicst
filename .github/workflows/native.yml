@@ -40,7 +40,7 @@ jobs:
           known = [
               ("linux", dict(platform="linux-x86_64", os="ubuntu-24.04", container="ubuntu:22.04", experimental=False, jni="libquicst_jni.so", capi="libquic_capi.so")),
               ("linux", dict(platform="linux-arm64", os="ubuntu-24.04-arm", container="ubuntu:22.04", experimental=False, jni="libquicst_jni.so", capi="libquic_capi.so")),
-              ("macos", dict(platform="macos-arm64", os="macos-14", container="", experimental=True, jni="libquicst_jni.dylib", capi="libquic_capi.dylib")),
+              ("macos", dict(platform="macos-arm64", os="macos-15", container="", experimental=True, jni="libquicst_jni.dylib", capi="libquic_capi.dylib")),
               ("windows", dict(platform="windows-x86_64", os="windows-2025", container="", experimental=True, jni="quicst_jni.dll", capi="quic_capi.dll")),
           ]
           include = [dict(e, variant=v) for v in ("classic", "pq") for fam, e in known if fam in sel]
