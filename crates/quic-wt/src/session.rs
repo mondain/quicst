@@ -11,7 +11,7 @@ use quic_wire::VarInt;
 
 use crate::code::*;
 use crate::wire::{get_varint, put_varint};
-use crate::{Draft, H3Error, Request, Response, Settings};
+use crate::{Capsule, Draft, H3Error, Request, Response, Settings};
 
 const STREAM_CONTROL: u64 = 0x00;
 const STREAM_QPACK_ENCODER: u64 = 0x02;
@@ -114,6 +114,8 @@ struct Rec {
     buf: Vec<u8>,
     /// Bytes of a frame we skip that have not arrived.
     skip: u64,
+    /// Bytes of a DATA frame on the CONNECT stream that have not arrived.
+    data: u64,
     /// Bytes of our WebTransport prefix, on a stream we opened.
     prefix: u64,
 }
@@ -124,6 +126,7 @@ impl Rec {
             kind,
             buf: Vec::new(),
             skip: 0,
+            data: 0,
             prefix: 0,
         }
     }
@@ -178,6 +181,12 @@ pub struct Session {
     datagrams: Datagrams,
     held_datagrams: Datagrams,
     events: VecDeque<WtEvent>,
+    /// Capsule bytes taken out of the CONNECT stream's DATA frames and not yet parsed.
+    capsules: Vec<u8>,
+    /// The peer sent its close capsule: nothing may follow it.
+    peer_closed: bool,
+    /// We ended the session, so we close the connection as soon as our last bytes are acked.
+    ours_to_close: bool,
     /// The session is over and the connection is to be closed once our last bytes are out.
     linger: bool,
     close_at: Option<Instant>,
@@ -213,6 +222,9 @@ impl Session {
             datagrams: Datagrams::default(),
             held_datagrams: Datagrams::default(),
             events: VecDeque::new(),
+            capsules: Vec::new(),
+            peer_closed: false,
+            ours_to_close: false,
             linger: false,
             close_at: None,
         }
@@ -256,6 +268,68 @@ impl Session {
         Ok(())
     }
 
+    /// End the session with an application code and reason (cut to 1024 bytes). The
+    /// connection closes once the peer has it, or after a deadline.
+    pub fn close(&mut self, conn: &mut Connection, now: Instant, code: u32, reason: &str) {
+        match (self.phase, self.session_id) {
+            (Phase::Closed, _) => {}
+            (Phase::Established, Some(id)) => {
+                let mut capsule = Vec::new();
+                Capsule::Close {
+                    code,
+                    reason: reason.to_string(),
+                }
+                .encode(&mut capsule);
+                let mut frame = Vec::new();
+                put_varint(&mut frame, FRAME_DATA);
+                put_varint(&mut frame, capsule.len() as u64);
+                frame.extend_from_slice(&capsule);
+                send(conn, id, &frame, false);
+                self.ours_to_close = true;
+                self.close_at = Some(now + linger_time(conn));
+                self.terminate(conn, code, reason.to_string(), true, false);
+            }
+            // No session yet: there is nothing to say it on.
+            _ => {
+                self.over(code, reason.to_string(), true, false);
+                conn.close(now, H3_NO_ERROR, reason);
+            }
+        }
+    }
+
+    /// The session is over while the connection is still up.
+    fn terminate(
+        &mut self,
+        conn: &mut Connection,
+        code: u32,
+        reason: String,
+        app: bool,
+        remote: bool,
+    ) {
+        if self.phase == Phase::Closed {
+            return;
+        }
+        self.over(code, reason, app, remote);
+        let gone: Vec<u64> = self
+            .streams
+            .iter()
+            .filter(|(_, r)| matches!(r.kind, Kind::App | Kind::Held))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in gone {
+            let _ = conn.stream_stop_sending(id, WT_SESSION_GONE);
+            let _ = conn.stream_reset(id, WT_SESSION_GONE);
+            self.streams.remove(&id);
+        }
+        self.ended.clear();
+        self.datagrams = Datagrams::default();
+        self.held_datagrams = Datagrams::default();
+        if let Some(id) = self.session_id {
+            let _ = conn.stream_finish(id);
+        }
+        self.linger = true;
+    }
+
     /// Server: refuse the request with an HTTP status. The connection closes once the response
     /// is out (on a later [`Session::drive`]).
     pub fn reject(&mut self, conn: &mut Connection, status: u16) -> Result<(), WtError> {
@@ -269,6 +343,7 @@ impl Session {
         .encode(&mut b);
         self.phase = Phase::Closed;
         self.linger = true;
+        self.ours_to_close = true;
         send(conn, id, &b, true);
         let _ = conn.stream_stop_sending(id, H3_NO_ERROR);
         for id in self.held() {
@@ -438,14 +513,14 @@ impl Session {
                 Ok(())
             }
             Event::StreamReadable(id) => self.read(conn, now, id),
-            Event::StreamReset(id, code) => self.on_reset(id, code),
+            Event::StreamReset(id, code) => self.on_reset(conn, id, code),
             Event::StreamStopped(id, code) => self.on_stopped(id, code),
             Event::StreamClosed(id) => {
                 self.closed.push(id);
                 Ok(())
             }
             Event::StreamCommitted(id) => {
-                if self.linger && Some(id) == self.session_id {
+                if self.linger && self.ours_to_close && Some(id) == self.session_id {
                     self.close_at = Some(now);
                 }
                 if self.is_app(id) {
@@ -455,7 +530,12 @@ impl Session {
             }
             Event::Closed(r) => {
                 if self.phase != Phase::Closed {
-                    self.over(r.code as u32, r.reason, r.app, r.remote);
+                    // A connection-level code is HTTP/3's or QUIC's, not the application's.
+                    let code = match (r.app, r.code) {
+                        (true, H3_NO_ERROR) => 0,
+                        (_, code) => code as u32,
+                    };
+                    self.over(code, r.reason, false, r.remote);
                 }
                 self.linger = false;
                 self.close_at = None;
@@ -492,8 +572,7 @@ impl Session {
             self.fail(conn, now, e);
         }
         if self.linger {
-            let wait = (conn.rtt() * 3).max(Duration::from_secs(1));
-            let at = *self.close_at.get_or_insert(now + wait);
+            let at = *self.close_at.get_or_insert(now + linger_time(conn));
             if now >= at {
                 self.linger = false;
                 self.close_at = None;
@@ -558,7 +637,7 @@ impl Session {
         self.draft.and_then(|d| h3_to_app(d, code)).unwrap_or(0)
     }
 
-    fn on_reset(&mut self, id: u64, code: u64) -> Result<(), H3Error> {
+    fn on_reset(&mut self, conn: &mut Connection, id: u64, code: u64) -> Result<(), H3Error> {
         match self.streams.get(&id).map(|r| r.kind) {
             Some(Kind::Control | Kind::QpackEncoder | Kind::QpackDecoder) => {
                 return Err(H3Error::new(
@@ -569,6 +648,10 @@ impl Session {
             Some(Kind::App) => {
                 let code = self.app_code(code);
                 self.events.push_back(WtEvent::StreamReset(id, code));
+            }
+            Some(Kind::Connect) => {
+                self.streams.remove(&id);
+                self.terminate(conn, 0, "CONNECT stream reset".to_string(), false, true);
             }
             // The application never saw it: forget it.
             _ => {
@@ -623,6 +706,10 @@ impl Session {
                 Ok(x) => x,
                 Err(_) => return Ok(()), // reset: its event follows
             };
+            if n > 0 && self.peer_closed && Some(id) == self.session_id {
+                self.refuse(conn, id, H3_MESSAGE_ERROR);
+                return Ok(());
+            }
             let Some(rec) = self.streams.get_mut(&id) else {
                 return Ok(());
             };
@@ -639,6 +726,10 @@ impl Session {
                         H3_CLOSED_CRITICAL_STREAM,
                         "critical stream closed",
                     ));
+                }
+                if Some(id) == self.session_id {
+                    // A clean end without a capsule is code 0 (draft-17 section 6).
+                    self.terminate(conn, 0, String::new(), true, true);
                 }
                 return Ok(());
             }
@@ -818,6 +909,16 @@ impl Session {
                 }
                 _ => {}
             }
+            if rec.data > 0 {
+                let n = rec.data.min(rec.buf.len() as u64) as usize;
+                if n == 0 {
+                    return Ok(());
+                }
+                self.capsules.extend(rec.buf.drain(..n));
+                rec.data -= n as u64;
+                self.on_capsules(conn, id)?;
+                continue;
+            }
             if rec.skip > 0 {
                 let n = rec.skip.min(rec.buf.len() as u64) as usize;
                 rec.buf.drain(..n);
@@ -845,6 +946,11 @@ impl Session {
                     H3_MISSING_SETTINGS,
                     "control stream without SETTINGS",
                 ));
+            }
+            if kind == Kind::Connect && frame == FRAME_DATA && self.phase != Phase::Requested {
+                rec.buf.drain(..a + b);
+                rec.data = len;
+                continue;
             }
             let wanted = match kind {
                 Kind::Control => match frame {
@@ -888,6 +994,24 @@ impl Session {
                 _ => {} // trailers
             }
         }
+    }
+
+    fn on_capsules(&mut self, conn: &mut Connection, id: u64) -> Result<(), H3Error> {
+        while !self.peer_closed {
+            let Some((capsule, used)) = Capsule::decode(&self.capsules)? else {
+                return Ok(());
+            };
+            self.capsules.drain(..used);
+            if let Capsule::Close { code, reason } = capsule {
+                self.peer_closed = true;
+                self.terminate(conn, code, reason, true, true);
+            }
+        }
+        if !self.capsules.is_empty() {
+            self.capsules.clear();
+            self.refuse(conn, id, H3_MESSAGE_ERROR);
+        }
+        Ok(())
     }
 
     fn on_settings(
@@ -1035,6 +1159,11 @@ impl Session {
         self.established();
         Ok(())
     }
+}
+
+/// How long to wait for the peer to take our last bytes before closing anyway.
+fn linger_time(conn: &Connection) -> Duration {
+    (conn.rtt() * 3).max(Duration::from_secs(1))
 }
 
 /// Queue bytes of our own on a stream we have just been given; the engine buffers megabytes,
