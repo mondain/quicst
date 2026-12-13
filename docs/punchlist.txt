@@ -64,9 +64,9 @@ D. Feature gaps
         NAT/load-balancer deployments untested.
 
 E. Packaging and integration
- [x] E1 CI builds native libs per platform (.github/workflows/native.yml), artifacts only. Linux legs verified
-        locally in an ubuntu:22.04 container (glibc 2.34); the workflow itself, and the macOS/Windows legs,
-        have not run on GitHub yet. macOS and Windows are on demand only (manual run, `platforms` input: macos,
+ [x] E1 CI builds native libs per platform (.github/workflows/native.yml), artifacts only. All platform legs build on
+        GitHub (2026-12-12; macOS on macos-15). The CI-built Linux x86_64 libraries, both TLS variants, pass the C
+        tests and the relay's quicst tests; macOS and Windows libraries have never been run. macOS and Windows are on demand only (manual run, `platforms` input: macos,
         windows, linux+macos, all); push, pull request and tag runs build Linux only
  [x] E2 Relay: Java integration test (QuicstServerIntegrationTest, tools/relay-integration.sh), optional
         'quicst' Maven profile bundles the library into the jar. Stream priorities: not a gap, the relay's

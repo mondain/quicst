@@ -93,8 +93,7 @@ Until 1.0, MINOR is the breaking-change number and PATCH is everything compatibl
      tools/relay-integration.sh against the relay checkout.
   4. Write the release text (what changed, any MINOR-level break, new defaults, known gaps) from
      docs/punchlist.txt and the commit log. Put it in the tag annotation and the GitHub release.
-     A CHANGELOG file is added at the first tagged release; until then the release text is the
-     record.
+     Add the same notes to docs/CHANGELOG.txt before tagging.
   5. Tag vX.Y.Z and push the tag. native.yml builds the Linux native libraries (x86_64 and
      arm64, both TLS variants) from the tag. macOS and Windows are NOT built by default: start the
      workflow by hand with platforms=all (or macos, windows, linux+macos) when a release should carry
@@ -115,9 +114,8 @@ usable. Behaviour changes to defaults get the same notice.
 
 8. Open items for this policy
 
-  - native.yml builds the post-quantum variant (native/<platform>-pq/) but that workflow has not run on
-    GitHub yet; the first run may need fixes (aws-lc-sys on the Ubuntu 22.04 container and on
-    Windows, the glibc floor of the pq libraries).
+  - macOS and Windows libraries build in native.yml but nothing tests them: the C tests are POSIX
+    and have only run on Linux.
   - ABI diffing is manual (section 3); an abidiff or header-compat job in CI would replace it.
   - The relay's expected quicst version is not checked at load time; a version handshake between
     libquicst_jni and QuicstServer would turn a mismatched pair into a clear error.
