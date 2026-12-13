@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Relay fan-out: one moqxr publisher, the red5 MoQ relay, many libmoq subscribers. Reports the
-# relay process's CPU per GB delivered to subscribers, with and without shared forwarding.
+# relay process's CPU per GB delivered to subscribers, with and without shared forwarding, and
+# over WebTransport (variant "wt": shared forwarding, publisher and subscribers over https://).
 #
 # usage: relay-fanout.sh <relay-dir> <classpath-file> <openmoq-publisher> <moq_example_media_receive> <certs-dir>
 #   env: SUBS=32 MBIT=20 SECS=20 WARMUP=15 RUNS=3 RELAY_CORES=0,1 CLIENT_CORES=2-7 PORT=14470
-#        DRAFT=22 (MoQT draft) STAGGER=0.2 (seconds between subscriber joins; 0 = all at once) ONLY="copy shared picoquic"
+#        DRAFT=22 (MoQT draft) STAGGER=0.2 (seconds between subscriber joins; 0 = all at once) ONLY="copy shared picoquic wt"
 # The relay must be built (target/classes) with its quicst native library in place.
 set -euo pipefail
-[ $# -eq 5 ] || { sed -n '2,10p' "$0"; exit 2; }
+[ $# -eq 5 ] || { sed -n '2,11p' "$0"; exit 2; }
 RELAY=$(realpath "$1"); CP=$(cat "$2"); PUB=$(realpath "$3"); RX=$(realpath "$4"); CERTS=$(realpath "$5")
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SUBS=${SUBS:-32}; MBIT=${MBIT:-20}; SECS=${SECS:-20}; WARMUP=${WARMUP:-15}; RUNS=${RUNS:-3}
@@ -29,23 +30,28 @@ ticks() { awk '{print $14+$15}' "/proc/$1/stat"; }
 delivered() { cat "$WORK"/rx_*.log | grep -a -o 'fragment=[0-9]*' | awk -F= '{n++; b+=$2} END{print n+0, b+0}'; }
 
 run() { # name
-  local impl=quicst opt=-Dquicst.shared.forward=true
-  case $1 in copy) opt=-Dquicst.shared.forward=false ;; picoquic) impl=picoquic ;; esac
+  local impl=quicst opt=-Dquicst.shared.forward=true mode=-moq via=raw url="moqt://127.0.0.1:$PORT"
+  case $1 in
+    copy) opt=-Dquicst.shared.forward=false ;;
+    picoquic) impl=picoquic ;;
+    # without -moq the relay serves native MoQ and WebTransport on the one port
+    wt) mode=; via=webtransport url="https://127.0.0.1:$PORT/moq" ;;
+  esac
   rm -f "$WORK"/rx_*.log
   if ss -lun | grep -q ":$PORT "; then echo "port $PORT is in use" >&2; exit 1; fi
   (cd "$RELAY" && MOQ_QUIC_IMPLEMENTATION=$impl exec taskset -c "$RELAY_CORES" "$JAVA" -Xms1g -Xmx1g $opt \
-     -cp "target/classes:$CP" org.red5.server.net.picoquic.Main -moq -host 127.0.0.1 -port "$PORT" \
+     -cp "target/classes:$CP" org.red5.server.net.picoquic.Main $mode -host 127.0.0.1 -port "$PORT" -wtport "$PORT" \
      -cert "$CERTS/cert.pem" -key "$CERTS/key.pem") > "$WORK/relay.log" 2>&1 &
   local relay=$!; PIDS+=($relay)
   timeout 30 bash -c "until ss -lunp | grep -q ':$PORT '; do sleep 0.2; done"
-  taskset -c "$CLIENT_CORES" "$PUB" --input "$WORK/clip.mp4" --libmoq-backend quicst --transport raw \
-     --endpoint "moqt://127.0.0.1:$PORT" --draft "$DRAFT" --insecure --namespace fan --paced --loop \
+  taskset -c "$CLIENT_CORES" "$PUB" --input "$WORK/clip.mp4" --libmoq-backend quicst --transport "$via" \
+     --endpoint "$url" --draft "$DRAFT" --insecure --namespace fan --paced --loop \
      --timeout $((WARMUP + SECS + SUBS + 40)) > "$WORK/pub.log" 2>&1 &
   PIDS+=($!)
   timeout 20 bash -c "until grep -aq PUBLISH_NAMESPACE '$WORK/relay.log'; do sleep 0.1; done"
   local i
   for i in $(seq "$SUBS"); do
-    taskset -c "$CLIENT_CORES" stdbuf -oL -eL "$RX" "moqt://127.0.0.1:$PORT" fan --insecure-skip-verify \
+    taskset -c "$CLIENT_CORES" stdbuf -oL -eL "$RX" "$url" fan --insecure-skip-verify \
        --backend quicst --draft "$DRAFT" > "$WORK/rx_$i.log" 2>&1 &
     PIDS+=($!)
     [ "$STAGGER" = 0 ] || sleep "$STAGGER"

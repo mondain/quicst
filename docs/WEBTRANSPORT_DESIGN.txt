@@ -1,0 +1,147 @@
+WebTransport in quicst: design
+==============================
+
+Status: approved 2026-12-13, with the moqy stretch goal added at approval. Items marked (my call) were not discussed and can be changed.
+
+1. Intent
+
+  - moqxr and moq5 (libmoq) connect to red5-moq-relay over WebTransport.
+  - Browsers connect to a red5-moq-relay that runs on quicst.
+  - The whole quicst path is quicst and its TLS (rustls). Nothing is borrowed from picoquic or picotls.
+  - Drafts of WebTransport over HTTP/3: 02, 16 and 17, no others.
+  - Reuse what is sensible from moq-dev. Keep it fast and efficient.
+
+Goals
+  - One implementation, in Rust, used by the relay (Java, JNI) and by moq5 (C), as server and client.
+  - One relay port serves raw MoQ (moqt-* and moql ALPNs) and WebTransport (ALPN h3).
+  - Code above it sees a WebTransport session much as it sees a connection today.
+
+Non-goals
+  - More than one WebTransport session per QUIC connection (no pooling). This also means WebTransport's
+    own flow control is never enabled (draft-17 section 5.1); QUIC flow control applies.
+  - A general HTTP/3 server or client, WebTransport over HTTP/2, the QPACK dynamic table, 0-RTT for
+    WebTransport (my call), relay-to-relay peering over WebTransport (my call).
+
+Stretch goal (after the rest is proven)
+  - moqy (the terminal player at ../moqy, built on moq5's service library) uses quicst for both raw QUIC
+    and WebTransport, and no longer needs picoquic or picotls.
+
+This would be a failure even if it worked: a second copy of the session logic in Java or C; a regression
+for raw MoQ; a copy of stream payload added on the data path.
+
+2. Approaches
+
+  A. New crate quic-wt on top of quic-proto, exposed through the C API and JNI.  CHOSEN.
+     Written, tested and fuzzed once; small changes in the consumers.
+  B. Each consumer speaks HTTP/3 itself, quicst stays pure QUIC.  Two implementations in two languages.
+  C. Inside quic-proto.  Mixes HTTP/3 into the engine we keep small and fuzzed.
+
+  Codec: COPY the small parts of web-transport-proto 0.7.0 (moq-dev, MIT OR Apache-2.0) that are needed:
+  varint framing helpers, SETTINGS, CONNECT headers, QPACK static table and literals, Huffman, capsules,
+  error code mapping, WT-Available-Protocols / WT-Protocol (structured field strings). Record them in
+  docs/PROVENANCE.md and the licence notices. Rejected: depending on the crate (needs Rust 1.95 through
+  sfv; quicst promises 1.91; lacks the draft-16/17 codepoints; brings http, url, sfv, tokio).
+  Considered and rejected as bases: h3 + h3-webtransport (async, experimental, old codepoint);
+  wtransport, web-transport-quinn, web-transport-quiche (tied to other QUIC stacks); proxygen (C++).
+
+3. What differs between the drafts
+
+                     draft-02                    draft-16                  draft-17
+  setting            ENABLE_WEBTRANSPORT         WT_ENABLED                WT_ENABLED
+                     0x2b603742 (both sides)     0x2c7cf000                0x20b8933b
+  :protocol          webtransport                webtransport-h3           webtransport-h3
+  stream reset       RESET_STREAM                RESET_STREAM_AT required  same as 16
+  app error codes    8 bit                       32 bit                    32 bit
+  response header    sec-webtransport-http3-draft: draft02 (Chrome)        none
+  Common: extended CONNECT, HTTP datagrams (RFC 9297), uni stream type 0x54, bidi signal 0x41, each
+  followed by the session ID; CLOSE capsule 0x2843. Drafts 16 and 17 differ by the codepoint and small
+  wording and error changes (e.g. misplaced 0x41 is H3_FRAME_UNEXPECTED in 17).
+  Datagrams in draft-02 are sent as quarter-stream-ID plus payload, with HTTP datagram setting 0x33 or
+  0xffd277 (draft-04, which Chrome still offers).
+
+Peers, from their source on 2026-12-13 (not tested live): Chrome's client offers draft-02 only; Firefox's
+neqo knows only the draft-02 setting; Safari not checked. So draft-02 is what browsers use today, and 16
+and 17 are for our own clients and for browsers later.
+
+4. Behaviour
+
+Server
+  - SETTINGS carry: ENABLE_CONNECT_PROTOCOL, H3_DATAGRAM (0x33 and 0xffd277), and all three WebTransport
+    settings; QPACK table capacity 0. Transport parameters: max_datagram_frame_size and reset_stream_at.
+  - No CONNECT is processed until the client's SETTINGS arrive. Version: 17 if the client sent its
+    codepoint, else 16, else 02 if it sent 0x2b603742 or uses :protocol webtransport, else 17 (draft-17
+    section 7.1: a 17-only client need not send the setting). A :protocol that does not fit is refused.
+  - The application decides each session: it is given path (with query), authority, origin, offered
+    protocols and draft, and answers accept (with a chosen protocol, or none) or reject (HTTP status).
+  - A request without WT-Available-Protocols may still be accepted; the relay already handles a session
+    whose MoQT version is not yet known.
+  - A second session on a connection is rejected. Streams and datagrams that arrive before acceptance are
+    held within fixed limits (my call: 16 streams, 64 KiB, 32 datagrams), then refused with
+    WT_BUFFERED_STREAM_REJECTED or dropped.
+
+Client
+  - Speaks 17 and 16. No draft-02 client (my call: our clients only need to reach our relay).
+  - Takes address, server name, path, optional origin and the protocols to offer; reports the protocol
+    the server chose.
+
+Session
+  - Stream IDs stay QUIC stream IDs. The control and CONNECT streams and the QPACK streams are never
+    shown to the application. A stream opened by the application gets its prefix written first; a
+    received prefix is consumed before the application sees data.
+  - Reset and stop-sending codes are mapped to and from the HTTP/3 range; with 16 and 17 a reset uses
+    RESET_STREAM_AT covering at least the prefix.
+  - Datagrams get the quarter-stream-ID prefix; the usable size is reported accordingly.
+  - Closing sends the CLOSE capsule and FIN, then closes the connection. A received capsule, a closed
+    CONNECT stream or a closed connection all end the session, with code and reason where given.
+  - Peer HTTP/3 errors (bad frames, a closed control stream) close the connection with the HTTP/3 error
+    the drafts name. Unknown settings, frame and stream types are ignored.
+  - A session ID that cannot be a client bidirectional stream ID closes the connection (H3_ID_ERROR).
+    Data for a session not yet established is held or refused as above; data for a closed or rejected
+    session is refused with the session-gone error. Neither closes the connection.
+
+5. Where it goes
+
+  quicst
+    quic-wire/proto    reliable stream reset: quicst 0.1.0 knows only the draft-07 transport parameter
+                       (0x17f7586d2cb571). Drafts -09 and -11, which WebTransport 16 and 17 cite, use
+                       0x1d. Send and accept both. This also changes raw MoQ connections.
+    crates/quic-wt     new. Sans-I/O: takes a quic-proto Connection whose ALPN is h3 and presents the
+                       session operations. No async runtime, no new third-party dependency.
+    quic-capi          a connection with ALPN h3 is handled by quic-wt and otherwise used through the
+                       existing qs_* calls with the same connection and stream handles. New: an event for
+                       a pending request; accept and reject; a connect call for WebTransport; a query for
+                       draft, protocol, path, authority, origin. Server enables it by listing h3 among
+                       its ALPNs and turning a config flag on. Appended fields and new functions only.
+    quic-jni           the same for Java.
+    fuzz/              a target for HTTP/3 and capsule parsing and one for a session under hostile input.
+  red5-moq-relay       QuicstServer reports WebTransport sessions to QuicMoqBridge as picoquic does today
+                       (type "webtransport", path, protocol), with the existing accepted paths, and the certificate SHA-256 hash that
+                       browsers can pin. Remove the "browsers need picoquic" limitation.
+                       New on the quicst path (my call): enforce webtransport.allowed.origins, which no
+                       code reads today. Exact match; "*" (default) allows all; a request without an
+                       Origin (native clients) is allowed. picoquic is left as it is.
+  moq5                 adapters/quicst gains WebTransport; the service endpoint accepts
+                       MOQ_TRANSPORT_PROTOCOL_WEBTRANSPORT for BACKEND_QUICST (https:// URLs, wt_path,
+                       WT protocol offer; wt_profile CURRENT only).
+  moqxr                --transport webtransport with --libmoq-backend quicst.
+
+  The three consumer changes build on the open, unmerged pull requests (moq5#87, moqxr#191,
+  red5-moq-relay#39).
+
+6. Order of work (each step usable and tested before the next)
+
+  0. The reliable-reset codepoint fix, with a test against picoquic.
+  1. quic-wt server with all three drafts, C API, JNI, relay. Ends with Chrome playing from the relay.
+  2. quic-wt client, moq5 adapter, moqxr. Ends with moqxr publishing to the relay over WebTransport and
+     a libmoq receiver reading it.
+  Release as quicst 0.2.0 (my call: new public C and JNI surface).
+
+7. Proof
+
+  - Unit and in-memory tests per draft, including refusal and hostile-input cases; fuzzing as above.
+  - Third-party peers: picoquic's WebTransport (drafts 02 and 16) as a test client and server only, never
+    linked in; web-transport-quinn (draft-02) in the test harness; headless Chrome against the relay, and
+    Firefox if it can be run here. No third-party draft-17 peer is known to be on by default, so 17 is
+    proven only against ourselves until one exists.
+  - Speed: raw MoQ unchanged; relay fan-out over WebTransport within 5% of raw MoQ in CPU per GB delivered
+    (my call), measured with tools/relay-fanout.sh.

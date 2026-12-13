@@ -1,6 +1,22 @@
 quicst changelog
 ================
 
+0.2.0 (2026-12-13)
+------------------
+
+Added
+  - WebTransport over HTTP/3 (drafts 02, 16 and 17) on the server side of the C API:
+    enable_webtransport, QS_EV_WT_REQUEST and qs_wt_draft/get/accept/reject.
+  - WebTransport client in the C API (drafts 16 and 17): qs_wt_connect.
+  - WebTransport in the Java bindings: on when the ALPN list has h3, with
+    QuicstServer.configureWebTransportNative(acceptedPaths, allowedOrigins).
+
+Fixed
+  - A stream held back by the connection flow control window now resumes when the peer raises it.
+    Before, it stalled until the application wrote to it again.
+  - Reliable stream reset is now negotiated with peers that follow drafts -09 and later: their
+    transport parameter (0x1d) is sent and accepted alongside the draft-07 one.
+
 0.1.0 (2026-12-12)
 ------------------
 

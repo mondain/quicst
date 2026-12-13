@@ -14,12 +14,14 @@ Each ported file also carries an `SPDX-License-Identifier` line and the upstream
 | `quic-udp` | Linux `udp(7)` man page (UDP_SEGMENT, UDP_GRO), `cmsg(3)`, `sendmsg(2)`, `recvmsg(2)`; written from the kernel interface, no upstream source copied (kuic-sock and quinn-udp were not read for this crate) |
 | `quic-recovery` pacer | RFC 9002 section 7.7 (pacing); design of the token bucket is ours; mvfstr, quinn and msquic pacers were not read |
 | `quic-wire` | RFC 9000, RFC 9221 (written 2026-12-11: varint, packet numbers, CIDs, headers, frames, transport parameters; test vectors from RFC 9000 App. A and RFC 9001 App. A.2; no upstream source consulted) |
+| `quic-wt` settings, capsules, error codes | RFC 9114, RFC 9297, draft-ietf-webtrans-http3 -02/-16/-17 |
 
 ## Ported pieces
 
 | File in this repo | Upstream project | Upstream path and commit | What was ported | Licence |
 |---|---|---|---|---|
-| (none yet) | | | | |
+| `crates/quic-wt/src/huffman.rs` | web-transport-proto (from h3) | `rs/web-transport-proto/src/huffman.rs` at 8c43c01 (0.7.0) | Huffman decoder | MIT |
+| `crates/quic-wt/src/static_table.rs` | web-transport-proto (from h3) | `rs/web-transport-proto/src/qpack.rs` at 8c43c01 (0.7.0) | QPACK static table | MIT |
 
 ## Dependencies (not ports)
 

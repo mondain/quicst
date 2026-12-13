@@ -32,6 +32,9 @@ cc -std=c11 -Wall -Wextra -Werror -pthread -I"$INC" "$ROOT/crates/quic-capi/test
 cc -std=c11 -Wall -Wextra -Werror -I"$INC" "$ROOT/crates/quic-capi/tests/c/shared.c" \
    -L"$LIBDIR" -lquic_capi -Wl,-rpath,"$LIBDIR" -o "$WORK/shared"
 "$WORK/shared" "$WORK/cert.pem" "$WORK/key.pem"
+cc -std=c11 -Wall -Wextra -Werror -I"$INC" "$ROOT/crates/quic-capi/tests/c/wt.c" \
+   -L"$LIBDIR" -lquic_capi -Wl,-rpath,"$LIBDIR" -o "$WORK/wt"
+"$WORK/wt" "$WORK/cert.pem" "$WORK/key.pem"
 printf '#include "quicst.h"\nint main(void){qs_config c; qs_config_default(&c); return 0;}\n' > "$WORK/h.cpp"
 c++ -std=c++17 -Wall -Wextra -Werror -fsyntax-only -I"$INC" "$WORK/h.cpp"
 echo "header ok as C11 and C++17"

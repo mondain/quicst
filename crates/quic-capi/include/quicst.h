@@ -56,6 +56,7 @@ enum qs_event_kind {
     QS_EV_STREAM_COMMITTED = 9, /* the peer acknowledged every byte sent on `stream`, FIN included */
     QS_EV_STREAM_CLOSED = 10,  /* `stream` is finished in both directions; its id is forgotten */
     QS_EV_STREAM_DRAINED = 11, /* the send queue of `stream` emptied: everything written and its FIN are in packets, none waits for retransmission (not an acknowledgment; can fire again after a write or a loss) */
+    QS_EV_WT_REQUEST = 12      /* server: a WebTransport session request awaits qs_wt_accept or qs_wt_reject */
 };
 
 #define QS_FLAG_APP 1    /* closed event: `code` is an application error code */
@@ -88,6 +89,7 @@ typedef struct qs_config {
     int report_drained;            /* 1 = emit QS_EV_STREAM_DRAINED when a stream's send queue empties (default 0) */
     int send_many;                 /* 1 = send the datagram bursts of each qs_poll pass to all peers with one sendmmsg (default 0) */
     int recv_many;                 /* 1 = receive up to 8 reads per syscall with recvmmsg (default 0; uses 512 KiB of buffer) */
+    int enable_webtransport;       /* server: connections that negotiate "h3" are WebTransport (default 0); needs "h3" in alpn */
 } qs_config;
 
 #define QS_CC_NEWRENO 0
@@ -169,6 +171,32 @@ int qs_bind_group(qs_endpoint *const *eps, size_t n, const char *addr);
  * port 0, pass the port it got to the others). Member 0 installs the steering; the endpoint issues
  * connection IDs that carry index. QS_OK, QS_ERR_ARG or QS_ERR_IO (also non-Linux). */
 int qs_bind_reuseport(qs_endpoint *ep, const char *addr, uint32_t index, uint32_t count);
+/* WebTransport (over HTTP/3, drafts 02, 16 and 17), with qs_config.enable_webtransport. Such a
+ * connection first raises QS_EV_WT_REQUEST; QS_EV_CONNECTED follows qs_wt_accept. From then on
+ * the qs_stream_*, qs_datagram_* and qs_conn_close functions work on the session: stream ids are
+ * the QUIC ones, data and datagrams come without the session prefix, error codes are the
+ * application's, and QS_EV_CLOSED carries the session's close code with QS_FLAG_APP. */
+#define QS_WT_PATH 1
+#define QS_WT_AUTHORITY 2
+#define QS_WT_ORIGIN 3   /* empty if the client sent none */
+#define QS_WT_OFFERED 4  /* offered protocols, comma separated */
+#define QS_WT_PROTOCOL 5 /* accepted protocol; empty if none */
+/* 2, 16 or 17; 0 if the connection is not WebTransport or has not asked for a session. */
+int qs_wt_draft(qs_endpoint *ep, uint64_t conn);
+/* One of the QS_WT_* texts; its length, or QS_ERR_STATE when there is no request. */
+int qs_wt_get(qs_endpoint *ep, uint64_t conn, int field, char *buf, size_t cap);
+/* `protocol` is one of those offered, or NULL for none. */
+int qs_wt_accept(qs_endpoint *ep, uint64_t conn, const char *protocol);
+/* Refuse with an HTTP status (300 to 599, else QS_ERR_ARG); the connection then closes. */
+int qs_wt_reject(qs_endpoint *ep, uint64_t conn, uint16_t status);
+/* Client: connect and ask for a session at `path`, offering h3 only; `origin` and `protocols`
+ * (comma separated, most wanted first) may be NULL. The endpoint's "alpn" must contain "h3".
+ * Returns the connection id, or 0 (see qs_last_error). QS_EV_CONNECTED says the server accepted;
+ * a refusal is QS_EV_CLOSED with the HTTP status in the close reason. QS_WT_PROTOCOL reads the
+ * protocol the server chose; the other QS_WT_* texts are the server's only. Speaks 16 and 17. */
+uint64_t qs_wt_connect(qs_endpoint *ep, const char *addr, const char *server_name,
+                       const char *path, const char *origin, const char *protocols);
+
 /* 1 when no stream holds send-side work (every written byte, FIN and reset acknowledged), 0 when
  * some does, negative on error. Datagrams are not counted. Walks the streams: for occasional use. */
 int qs_conn_flushed(qs_endpoint *ep, uint64_t conn);

@@ -16,6 +16,7 @@ quic-wire = { path = "../crates/quic-wire" }
 quic-crypto = { path = "../crates/quic-crypto" }
 quic-proto = { path = "../crates/quic-proto" }
 quic-harness = { path = "../crates/quic-harness" }
+quic-wt = { path = "../crates/quic-wt" }
 rustls = { version = "0.23.47", default-features = false, features = ["std", "ring"] }
 
 [[bin]]
@@ -45,5 +46,17 @@ doc = false
 [[bin]]
 name = "established"
 path = "fuzz_targets/established.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "wt_codec"
+path = "fuzz_targets/wt_codec.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "wt_session"
+path = "fuzz_targets/wt_session.rs"
 test = false
 doc = false

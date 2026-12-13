@@ -16,7 +16,7 @@ use rustls::crypto::CryptoProvider;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, SignatureScheme};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::net::SocketAddr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -61,6 +61,18 @@ pub const QS_EV_STREAM_COMMITTED: u32 = 9;
 /// `stream` is finished in both directions and forgotten.
 pub const QS_EV_STREAM_CLOSED: u32 = 10;
 pub const QS_EV_STREAM_DRAINED: u32 = 11;
+/// Server: a WebTransport session request awaits `qs_wt_accept` or `qs_wt_reject`.
+pub const QS_EV_WT_REQUEST: u32 = 12;
+
+/// What `qs_wt_get` reads.
+pub const QS_WT_PATH: c_int = 1;
+pub const QS_WT_AUTHORITY: c_int = 2;
+/// The `Origin` header; empty if the client sent none.
+pub const QS_WT_ORIGIN: c_int = 3;
+/// The protocols the client offered, comma separated.
+pub const QS_WT_OFFERED: c_int = 4;
+/// The protocol accepted; empty if none.
+pub const QS_WT_PROTOCOL: c_int = 5;
 
 /// `congestion_control` values.
 pub const QS_CC_NEWRENO: u32 = 0;
@@ -124,6 +136,9 @@ pub struct QsConfig {
     pub send_many: c_int,
     /// Receive up to 8 reads per syscall with `recvmmsg` (default 0); uses 512 KiB of buffer.
     pub recv_many: c_int,
+    /// Server: treat connections that negotiate the `h3` ALPN as WebTransport (default 0).
+    /// Needs `h3` in `alpn`; datagrams and reliable reset are then on.
+    pub enable_webtransport: c_int,
 }
 
 #[repr(C)]
@@ -161,6 +176,10 @@ pub struct QsConnInfo {
 /// Opaque endpoint.
 pub struct QsEndpoint {
     ep: Endpoint,
+    enable_wt: bool,
+    /// Connections that are WebTransport, and those of them with a deadline running.
+    wt: HashMap<u64, wt::Wt>,
+    wt_timers: HashSet<u64>,
     client_tls: Option<Arc<rustls::ClientConfig>>,
     alpns: Vec<Vec<u8>>,
     driver: Option<Driver>,
@@ -407,6 +426,15 @@ fn build(cfg: &QsConfig, server: bool) -> Result<QsEndpoint, String> {
     pcfg.stream_drained_events = cfg.report_drained != 0;
     pcfg.max_datagram_frame_size =
         (cfg.max_datagram_size != 0).then_some(u64::from(cfg.max_datagram_size));
+    let enable_wt = server && cfg.enable_webtransport != 0;
+    if enable_wt && !alpns.iter().any(|a| a == b"h3") {
+        return Err("enable_webtransport needs h3 in alpn".into());
+    }
+    // A client that offers h3 may be asked for a session with qs_wt_connect.
+    if enable_wt || (!server && alpns.iter().any(|a| a == b"h3")) {
+        pcfg.max_datagram_frame_size.get_or_insert(1200);
+        pcfg.reliable_reset = true;
+    }
     let keep_alpns = alpns.clone();
     let (server_tls, client_tls) = if server {
         let cert = unsafe { cstr(cfg.cert_path) }.ok_or("cert_path is required for a server")?;
@@ -447,6 +475,9 @@ fn build(cfg: &QsConfig, server: bool) -> Result<QsEndpoint, String> {
     }
     Ok(QsEndpoint {
         ep,
+        enable_wt,
+        wt: HashMap::new(),
+        wt_timers: HashSet::new(),
         client_tls,
         alpns: keep_alpns,
         driver: None,
@@ -507,8 +538,28 @@ impl QsEndpoint {
                 ..QsEvent::default()
             });
         }
+        let mut touched = Vec::new();
         while let Some((h, ev)) = self.ep.poll_event() {
             let conn = h.to_u64() + 1;
+            if self.enable_wt || self.wt.contains_key(&conn) {
+                let now = self.now();
+                if let Some(c) = self.ep.connection(h) {
+                    if self.enable_wt && !self.wt.contains_key(&conn) && c.alpn() == Some(b"h3") {
+                        self.wt.insert(conn, wt::Wt::server());
+                    }
+                    if let Some(w) = self.wt.get_mut(&conn) {
+                        if let Event::Closed(reason) = ev {
+                            w.session.on_event(c, now, Event::Closed(reason.clone()));
+                            self.close_wt(conn, reason);
+                        } else {
+                            // Driven after the batch: a stream's reset follows its closing.
+                            w.session.on_event(c, now, ev);
+                            touched.push(conn);
+                        }
+                        continue;
+                    }
+                }
+            }
             let e = match ev {
                 Event::Connected => QsEvent {
                     kind: QS_EV_CONNECTED,
@@ -565,13 +616,7 @@ impl QsEndpoint {
                     ..QsEvent::default()
                 },
                 Event::Closed(r) => {
-                    let mut flags = 0;
-                    if r.app {
-                        flags |= QS_FLAG_APP;
-                    }
-                    if r.remote {
-                        flags |= QS_FLAG_REMOTE;
-                    }
+                    let flags = closed_flags(r.app, r.remote);
                     self.closed.insert(conn, r.reason.clone());
                     QsEvent {
                         kind: QS_EV_CLOSED,
@@ -584,8 +629,25 @@ impl QsEndpoint {
             };
             self.events.push_back(e);
         }
+        touched.extend(self.wt_timers.iter().copied());
+        touched.sort_unstable();
+        touched.dedup();
+        for conn in touched {
+            self.drive_wt(conn);
+        }
         self.ep.reap_closed();
     }
+}
+
+fn closed_flags(app: bool, remote: bool) -> u32 {
+    let mut flags = 0;
+    if app {
+        flags |= QS_FLAG_APP;
+    }
+    if remote {
+        flags |= QS_FLAG_REMOTE;
+    }
+    flags
 }
 
 macro_rules! guard {
@@ -655,6 +717,7 @@ pub unsafe extern "C" fn qs_config_default(cfg: *mut QsConfig) {
             report_drained: 0,
             send_many: 0,
             recv_many: 0,
+            enable_webtransport: 0,
         };
     }
 }
@@ -697,6 +760,7 @@ pub unsafe extern "C" fn qs_endpoint_new(
             report_drained: 0,
             send_many: 0,
             recv_many: 0,
+            enable_webtransport: 0,
         };
         let theirs = unsafe { (*cfg).struct_size };
         let n = theirs.min(std::mem::size_of::<QsConfig>());
@@ -900,7 +964,12 @@ pub unsafe extern "C" fn qs_poll(e: *mut QsEndpoint, timeout_ms: c_int) -> c_int
             e.collect();
             // Events already waiting: do not sleep on top of them.
             if res.is_ok() && e.events.is_empty() {
-                let max = u64::try_from(timeout_ms).ok().map(Duration::from_millis);
+                let mut max = u64::try_from(timeout_ms).ok().map(Duration::from_millis);
+                if let Some(t) = e.wt_timeout() {
+                    let left = t.as_micros().saturating_sub(d.now().as_micros());
+                    let left = Duration::from_micros(left);
+                    max = Some(max.map_or(left, |m| m.min(left)));
+                }
                 if d.wait(&e.ep, max).is_ok() {
                     res = d.pump(&mut e.ep);
                 }
@@ -991,7 +1060,8 @@ pub unsafe extern "C" fn qs_timeout_ms(e: *mut QsEndpoint) -> i64 {
             return -1;
         };
         let now = e.now();
-        e.ep.poll_timeout().map_or(-1, |t| {
+        let next = e.ep.poll_timeout().into_iter().chain(e.wt_timeout()).min();
+        next.map_or(-1, |t| {
             t.as_micros().saturating_sub(now.as_micros()).div_ceil(1000) as i64
         })
     })
@@ -1039,23 +1109,35 @@ pub unsafe extern "C" fn qs_connect(
             e.last_error = "bad server name".into();
             return 0;
         };
-        let now = e.now();
+        e.connect_to(a, name, tls)
+    })
+}
+
+impl QsEndpoint {
+    /// Start a client connection; its id, or 0 with `last_error` set.
+    fn connect_to(
+        &mut self,
+        addr: SocketAddr,
+        name: ServerName<'static>,
+        tls: Arc<rustls::ClientConfig>,
+    ) -> u64 {
+        let now = self.now();
         let label = format!("{name:?}");
-        let result = match e.tokens.get(&label).cloned() {
-            Some(t) => e.ep.connect_with_token(now, a, tls, name, t),
-            None => e.ep.connect(now, a, tls, name),
+        let result = match self.tokens.get(&label).cloned() {
+            Some(t) => self.ep.connect_with_token(now, addr, tls, name, t),
+            None => self.ep.connect(now, addr, tls, name),
         };
         match result {
             Ok(h) => {
-                e.names.insert(h.to_u64() + 1, label);
+                self.names.insert(h.to_u64() + 1, label);
                 h.to_u64() + 1
             }
             Err(x) => {
-                e.last_error = x.to_string();
+                self.last_error = x.to_string();
                 0
             }
         }
-    })
+    }
 }
 
 /// Next event, if any. Returns 1 and fills `out`, or 0.
@@ -1097,8 +1179,12 @@ pub unsafe extern "C" fn qs_conn_close(
         let now = e.now();
         let why = unsafe { cstr(reason) }.unwrap_or("");
         if let Some(c) = e.ep.connection(h) {
-            c.close(now, code, why);
+            match e.wt.get_mut(&conn) {
+                Some(w) => w.session.close(c, now, code as u32, why),
+                None => c.close(now, code, why),
+            }
         }
+        e.drive_wt(conn);
         QS_OK
     })
 }
@@ -1186,7 +1272,11 @@ pub unsafe extern "C" fn qs_conn_get_stats(
             packets_sent: st.packets_sent,
             packets_lost: st.packets_lost,
             key_updates: st.key_updates,
-            max_datagram_payload: c.max_datagram_payload().map_or(0, |n| n as u64),
+            max_datagram_payload: match e.wt.get(&conn) {
+                Some(w) => w.session.max_datagram_payload(c),
+                None => c.max_datagram_payload(),
+            }
+            .map_or(0, |n| n as u64),
             bytes_in_flight: c.bytes_in_flight(),
             pacing_rate: c.pacing_rate_bytes_per_sec().unwrap_or(0),
             send_credit: c.send_credit(),
@@ -1302,7 +1392,11 @@ pub unsafe extern "C" fn qs_stream_open(
             return QS_ERR_ARG;
         }
         let dir = if bidi != 0 { Dir::Bi } else { Dir::Uni };
-        match e.ep.connection(h).and_then(|c| c.open_stream(dir)) {
+        let opened = e.ep.connection(h).and_then(|c| match e.wt.get_mut(&conn) {
+            Some(w) => w.session.open_stream(c, dir),
+            None => c.open_stream(dir),
+        });
+        match opened {
             Some(id) => {
                 unsafe { *stream = id };
                 QS_OK
@@ -1311,6 +1405,9 @@ pub unsafe extern "C" fn qs_stream_open(
         }
     })
 }
+
+mod wt;
+pub use wt::{qs_wt_accept, qs_wt_draft, qs_wt_get, qs_wt_reject};
 
 /// Queue bytes. Returns how many were accepted (possibly fewer than `len`, or 0 when the
 /// stream is flow-control blocked: wait for the next poll), or a negative error.
@@ -1332,7 +1429,11 @@ pub unsafe extern "C" fn qs_stream_write(
         } else {
             unsafe { std::slice::from_raw_parts(data, len) }
         };
-        match e.ep.connection(h).map(|c| c.stream_write(stream, buf)) {
+        let res = e.ep.connection(h).map(|c| match e.wt.get_mut(&conn) {
+            Some(w) => w.session.stream_write(c, stream, buf),
+            None => c.stream_write(stream, buf),
+        });
+        match res {
             Some(Ok(n)) => n as i64,
             Some(Err(x)) => i64::from(stream_err(x)),
             None => i64::from(QS_ERR_NOT_FOUND),
@@ -1464,11 +1565,11 @@ pub unsafe extern "C" fn qs_stream_write_shared(
             return i64::from(QS_ERR_ARG);
         };
         let end = offset.saturating_add(len);
-        match e
-            .ep
-            .connection(h)
-            .map(|c| c.stream_write_shared(stream, &b.0, offset, end))
-        {
+        let res = e.ep.connection(h).map(|c| match e.wt.get_mut(&conn) {
+            Some(w) => w.session.stream_write_shared(c, stream, &b.0, offset, end),
+            None => c.stream_write_shared(stream, &b.0, offset, end),
+        });
+        match res {
             Some(Ok(n)) => n as i64,
             Some(Err(x)) => i64::from(stream_err(x)),
             None => i64::from(QS_ERR_NOT_FOUND),
@@ -1487,11 +1588,11 @@ pub unsafe extern "C" fn qs_stream_set_priority(
 ) -> c_int {
     guard!(QS_ERR_INTERNAL, {
         let (e, h) = conn_or!(e, conn);
-        match e
-            .ep
-            .connection(h)
-            .map(|c| c.stream_set_priority(stream, key))
-        {
+        let res = e.ep.connection(h).map(|c| match e.wt.get_mut(&conn) {
+            Some(w) => w.session.stream_set_priority(c, stream, key),
+            None => c.stream_set_priority(stream, key),
+        });
+        match res {
             Some(Ok(())) => QS_OK,
             Some(Err(x)) => stream_err(x),
             None => QS_ERR_NOT_FOUND,
@@ -1504,7 +1605,11 @@ pub unsafe extern "C" fn qs_stream_set_priority(
 pub unsafe extern "C" fn qs_stream_finish(e: *mut QsEndpoint, conn: u64, stream: u64) -> c_int {
     guard!(QS_ERR_INTERNAL, {
         let (e, h) = conn_or!(e, conn);
-        match e.ep.connection(h).map(|c| c.stream_finish(stream)) {
+        let res = e.ep.connection(h).map(|c| match e.wt.get_mut(&conn) {
+            Some(w) => w.session.stream_finish(c, stream),
+            None => c.stream_finish(stream),
+        });
+        match res {
             Some(Ok(())) => QS_OK,
             Some(Err(x)) => stream_err(x),
             None => QS_ERR_NOT_FOUND,
@@ -1522,7 +1627,11 @@ pub unsafe extern "C" fn qs_stream_reset(
 ) -> c_int {
     guard!(QS_ERR_INTERNAL, {
         let (e, h) = conn_or!(e, conn);
-        match e.ep.connection(h).map(|c| c.stream_reset(stream, code)) {
+        let res = e.ep.connection(h).map(|c| match e.wt.get_mut(&conn) {
+            Some(w) => w.session.stream_reset(c, stream, code as u32),
+            None => c.stream_reset(stream, code),
+        });
+        match res {
             Some(Ok(())) => QS_OK,
             Some(Err(x)) => stream_err(x),
             None => QS_ERR_NOT_FOUND,
@@ -1544,11 +1653,13 @@ pub unsafe extern "C" fn qs_stream_reset_at(
 ) -> c_int {
     guard!(QS_ERR_INTERNAL, {
         let (e, h) = conn_or!(e, conn);
-        match e
-            .ep
-            .connection(h)
-            .map(|c| c.stream_reset_at(stream, code, reliable_size))
-        {
+        let res = e.ep.connection(h).map(|c| match e.wt.get_mut(&conn) {
+            Some(w) => w
+                .session
+                .stream_reset_at(c, stream, code as u32, reliable_size),
+            None => c.stream_reset_at(stream, code, reliable_size),
+        });
+        match res {
             Some(Ok(true)) => QS_OK,
             Some(Ok(false)) => QS_ERR_STATE,
             Some(Err(quic_proto::StreamError::Unknown)) => QS_ERR_ARG,
@@ -1568,11 +1679,11 @@ pub unsafe extern "C" fn qs_stream_stop_sending(
 ) -> c_int {
     guard!(QS_ERR_INTERNAL, {
         let (e, h) = conn_or!(e, conn);
-        match e
-            .ep
-            .connection(h)
-            .map(|c| c.stream_stop_sending(stream, code))
-        {
+        let res = e.ep.connection(h).map(|c| match e.wt.get_mut(&conn) {
+            Some(w) => w.session.stream_stop_sending(c, stream, code as u32),
+            None => c.stream_stop_sending(stream, code),
+        });
+        match res {
             Some(Ok(())) => QS_OK,
             Some(Err(x)) => stream_err(x),
             None => QS_ERR_NOT_FOUND,
@@ -1601,7 +1712,11 @@ pub unsafe extern "C" fn qs_stream_read(
         } else {
             unsafe { std::slice::from_raw_parts_mut(buf, cap) }
         };
-        match e.ep.connection(h).map(|c| c.stream_read(stream, out)) {
+        let res = e.ep.connection(h).map(|c| match e.wt.get_mut(&conn) {
+            Some(w) => w.session.stream_read(c, stream, out),
+            None => c.stream_read(stream, out),
+        });
+        match res {
             Some(Ok((n, f))) => {
                 if !fin.is_null() {
                     unsafe { *fin = c32(f) };
@@ -1634,7 +1749,11 @@ pub unsafe extern "C" fn qs_datagram_send(
         } else {
             unsafe { std::slice::from_raw_parts(data, len) }.to_vec()
         };
-        match e.ep.connection(h).map(|c| c.send_datagram(v)) {
+        let res = e.ep.connection(h).map(|c| match e.wt.get_mut(&conn) {
+            Some(w) => w.session.send_datagram(c, &v),
+            None => c.send_datagram(v),
+        });
+        match res {
             Some(true) => QS_OK,
             Some(false) => QS_ERR_ARG,
             None => QS_ERR_NOT_FOUND,
@@ -1653,7 +1772,11 @@ pub unsafe extern "C" fn qs_datagram_recv(
 ) -> i64 {
     guard!(i64::from(QS_ERR_INTERNAL), {
         let (e, h) = conn_or!(e, conn);
-        match e.ep.connection(h).and_then(|c| c.recv_datagram()) {
+        let got = e.ep.connection(h).and_then(|c| match e.wt.get_mut(&conn) {
+            Some(w) => w.session.recv_datagram(),
+            None => c.recv_datagram(),
+        });
+        match got {
             Some(d) if d.len() <= cap && !buf.is_null() => {
                 unsafe { std::ptr::copy_nonoverlapping(d.as_ptr(), buf, d.len()) };
                 d.len() as i64

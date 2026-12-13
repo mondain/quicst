@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/quic-wire", "crates/quic-crypto", "crates/quic-recovery", "crates/quic-udp", "crates/quic-driver", "crates/quic-capi", "crates/quic-jni", "crates/quic-proto", "crates/quic-harness", "crates/quic-perf"]
+members = ["crates/quic-wire", "crates/quic-crypto", "crates/quic-recovery", "crates/quic-udp", "crates/quic-driver", "crates/quic-capi", "crates/quic-jni", "crates/quic-proto", "crates/quic-wt", "crates/quic-harness", "crates/quic-perf"]
 
 [workspace.package]
 edition = "2024"

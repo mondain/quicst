@@ -20,8 +20,10 @@ const ACTIVE_CONNECTION_ID_LIMIT: u64 = 0x0e;
 const INITIAL_SOURCE_CONNECTION_ID: u64 = 0x0f;
 const RETRY_SOURCE_CONNECTION_ID: u64 = 0x10;
 const MAX_DATAGRAM_FRAME_SIZE: u64 = 0x20;
-/// draft-ietf-quic-reliable-stream-reset: the sender understands RESET_STREAM_AT.
-const RESET_STREAM_AT: u64 = 0x0017_f758_6d2c_b571;
+/// draft-ietf-quic-reliable-stream-reset: the sender understands RESET_STREAM_AT. The id from
+/// -09 on, and the one -07 used; deployed peers send either, so we send both and accept either.
+const RESET_STREAM_AT: u64 = 0x1d;
+const RESET_STREAM_AT_DRAFT07: u64 = 0x0017_f758_6d2c_b571;
 
 /// The server's preferred address (RFC 9000 section 18.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,7 +175,7 @@ impl TransportParams {
                     p.retry_source_connection_id = Some(ConnectionId::new(value)?)
                 }
                 MAX_DATAGRAM_FRAME_SIZE => p.max_datagram_frame_size = Some(whole(&mut v)?),
-                RESET_STREAM_AT => {
+                RESET_STREAM_AT | RESET_STREAM_AT_DRAFT07 => {
                     if !value.is_empty() {
                         return Err(Error::Invalid("reset_stream_at has a value"));
                     }
@@ -249,6 +251,7 @@ impl TransportParams {
         int(w, MAX_DATAGRAM_FRAME_SIZE, self.max_datagram_frame_size)?;
         if self.reset_stream_at {
             raw(w, RESET_STREAM_AT, &[])?;
+            raw(w, RESET_STREAM_AT_DRAFT07, &[])?;
         }
         Ok(())
     }
@@ -397,6 +400,40 @@ mod tests {
         p.encode(&mut w).unwrap();
         let n = w.position();
         assert_eq!(TransportParams::parse(&buf[..n]).unwrap(), p);
+    }
+
+    #[test]
+    fn reset_stream_at_is_accepted_under_either_codepoint() {
+        // 0x1d, then the draft-07 id 0x17f7586d2cb571; each with an empty value.
+        let current = [0x1d, 0x00];
+        let draft07 = [0xc0, 0x17, 0xf7, 0x58, 0x6d, 0x2c, 0xb5, 0x71, 0x00];
+        for bytes in [&current[..], &draft07[..]] {
+            assert!(TransportParams::parse(bytes).unwrap().reset_stream_at);
+        }
+        // A value is an error under either id.
+        assert!(TransportParams::parse(&[0x1d, 0x01, 0x00]).is_err());
+        let mut bad = draft07.to_vec();
+        *bad.last_mut().unwrap() = 1;
+        bad.push(0);
+        assert!(TransportParams::parse(&bad).is_err());
+    }
+
+    #[test]
+    fn reset_stream_at_is_sent_under_both() {
+        let p = TransportParams {
+            reset_stream_at: true,
+            ..TransportParams::default()
+        };
+        let mut buf = [0u8; 64];
+        let mut w = Writer::new(&mut buf);
+        p.encode(&mut w).unwrap();
+        let n = w.position();
+        assert_eq!(
+            &buf[..n],
+            &[
+                0x1d, 0x00, 0xc0, 0x17, 0xf7, 0x58, 0x6d, 0x2c, 0xb5, 0x71, 0x00
+            ]
+        );
     }
 
     #[test]

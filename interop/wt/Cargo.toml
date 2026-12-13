@@ -1,0 +1,20 @@
+[package]
+name = "quicst-wt-interop"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Not part of the main workspace: it pulls in quinn and tokio, and follows their minimum Rust.
+[workspace]
+
+[dependencies]
+
+[dev-dependencies]
+anyhow = "1"
+bytes = "1"
+quic-capi = { path = "../../crates/quic-capi" }
+rcgen = "0.14"
+rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+url = "2"
+web-transport-quinn = { version = "=0.11.12", default-features = false, features = ["ring"] }
