@@ -1,0 +1,45 @@
+name: Rust CI
+on:
+  push:
+  pull_request:
+env:
+  CARGO_TERM_COLOR: always
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - run: rustup default stable
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+  msrv:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install 1.91 --profile minimal
+      - run: rustup default 1.91
+      - run: cargo test --workspace --locked
+  capi:
+    # C ABI: builds the cdylib/staticlib, checks the header as C11 and C++17, runs the C echo test,
+    # and builds the JNI library that the Java relay loads.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal
+      - run: rustup default stable
+      - run: bash tools/capi-test.sh
+      - run: cargo build --release --locked -p quic-capi -p quic-jni
+      - run: test -f target/release/libquicst_jni.so
+  post-quantum:
+    # TLS through aws-lc-rs with the hybrid X25519MLKEM768 group: lints, the engine tests including
+    # the hybrid handshake tests, and the C API test against that build.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal --component clippy
+      - run: rustup default stable
+      - run: cargo clippy -p quic-proto -p quic-capi -p quic-jni -p quic-perf --all-targets --features post-quantum --locked -- -D warnings
+      - run: cargo test -p quic-proto --features post-quantum --locked
+      - run: QUICST_FEATURES=post-quantum bash tools/capi-test.sh

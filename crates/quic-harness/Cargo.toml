@@ -1,0 +1,18 @@
+[package]
+name = "quic-harness"
+version = "0.1.0"
+description = "Sans-I/O drivers and loopback test harness around kuic"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+bytes = "1"
+kio = "0.7"
+kuic = "=0.1.2"
+kuic-sock = "=0.1.1"
+moq-crypto = { version = "0.22", default-features = false }
+rcgen = { version = "0.14", default-features = false, features = ["pem"] }
+rind-rcgen = "0.14"
+rustls = { version = "0.23.47", default-features = false, features = ["std"] }

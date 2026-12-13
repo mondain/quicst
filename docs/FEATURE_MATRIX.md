@@ -1,0 +1,104 @@
+# Feature matrix
+
+Last updated 2026-12-12. The first section is what quicst (our own engine, `crates/quic-proto` and friends) does today. The sections after it are the upstream audit from 2026-12-11 that the project started from, with its last column rewritten to say what happened.
+
+Claims are source-verified or covered by a named test; "not audited" means we did not look at that stack. Measured numbers live in `docs/BENCHMARKS.md` and carry its caveats (single shared host, wide error bars).
+
+## quicst today
+
+| Capability | quicst | kuic | mvfstr | Evidence or note |
+|---|---|---|---|---|
+| Sans-I/O QUIC v1 core | Yes, written from the RFCs; core forbids `unsafe` | Yes | Yes | kuic is now only a test oracle and perf peer, never in the shipped libraries |
+| TLS 1.3 | rustls; `ring` by default | rustls (rind) | aws-lc-rs or ring | |
+| Post-quantum key exchange | X25519MLKEM768, cargo feature `post-quantum` (aws-lc-rs), classical fallback | not audited | not audited | `quic-proto/tests/post_quantum.rs`; handshake survives loss of its multi-packet flights. Signatures stay classical |
+| Congestion control | NewReno (default), CUBIC, BBR (v1 state machine, ack-rate bandwidth estimate) | BBR3, CUBIC, GCC, SCReAM | BBR, CUBIC, NewReno | Choice per endpoint (`congestion_control`); BENCHMARKS "Congestion control choices". BBR on a real lossy link is unverified |
+| Pacing | Token bucket, `2 x cwnd / srtt` | yes | yes | Needed once GSO bursts were on |
+| GCC / SCReAM (real-time media) | No | Yes | No | |
+| Multipath (RFC 10069) | No | Negotiated, only path 0 runs | not documented | |
+| Stream priority | Per-stream key (lower first), round robin within a key | Send groups, deficit round robin | Urgency + incremental | `qs_stream_set_priority`; moq5 bridge schedules by it |
+| DATAGRAM (RFC 9221) | Yes | Yes | Yes | |
+| Per-stream reports | Drained (send queue empty, opt-in), committed (all bytes and FIN acked), closed; `send_flushed` | not audited | not audited | `quic-proto/tests/stream_events.rs` |
+| Reliable stream reset | Yes, draft-ietf-quic-reliable-stream-reset (`RESET_STREAM_AT`), plain reset when the peer lacks it | not audited | not audited | `tests/reliable_reset.rs`, C test `reset_at.c`. Untested against another stack: none in this tree speaks the draft |
+| UDP GSO / GRO | Yes (`quic-udp`, up to 54 datagrams per syscall) | Yes | Yes | About 3x on loopback (BENCHMARKS) |
+| `sendmmsg` / `recvmmsg` | `sendmmsg` implemented, opt-in (`Driver::set_send_many`, `QUIC_SENDMMSG=1`, C `qs_config.send_many`); `recvmmsg` implemented, opt-in (`Driver::set_recv_many`, `QUIC_RECVMMSG=1`, C `qs_config.recv_many`); `recvmsg` with GRO by default | `recvmmsg` | both | Loopback: `sendmmsg` fan-out about 8% less time per datagram, `recvmmsg` fan-in about 21% on the receive side; both off by default until measured on a NIC (ADR-0002) |
+| io_uring driver | No | Yes (`moq-uring`) | No | |
+| SO_REUSEPORT worker steering | Yes (Linux): `quic_udp::bind_group`, `Driver::bind_group`, C `qs_bind_group`; CID-sharded classic BPF, `Config::cid_shard` | Yes | Yes | One endpoint per worker thread. The relay starts N workers with `-Dquicst.workers=N`, `QUICST_WORKERS` or `server.quicst.workers`. Also member by member: C `qs_bind_reuseport`, JNI `QuicstServer.setWorker`, moq5 `moq_quicst_listener_cfg_t.worker_index/worker_count` (one server or listener per worker) |
+| Retry, Version Negotiation, stateless reset | Yes | not audited | not audited | BENCHMARKS "Stateless responses" |
+| Key update | Yes, scheduled by AEAD limits and on request | Yes | not audited | Interop-tested with a client that updates every 200 and every 500 packets |
+| 0-RTT, session tickets, NEW_TOKEN | Yes; 0-RTT opt-in (replayable). 0-RTT is refused under a shared stateless ticket key (rustls) | Disabled by design | Limited | BENCHMARKS "Resumption, 0-RTT and NEW_TOKEN". Not tested against picoquic or msquic 0-RTT |
+| PMTU discovery | Yes, probing to a configurable ceiling, with black-hole detection | Yes | Yes, no black-hole detection | |
+| ECN | Yes, marks ECT(0), validates feedback | Classic ECN for BBR3 | Not marked | Not tested against a real CE-marking bottleneck |
+| Connection migration | Passive, client-initiated, and server preferred address | not documented | Passive server side only | Preferred address also tested over real sockets (`tests/c/preferred.c`) and in the relay |
+| QUIC v2 | No | No | No | Not planned |
+| Fuzzing | Stable mutation-fuzz tests (`quic-wire`, `quic-proto`); `cargo-fuzz` targets exist in `fuzz/` but have never run (no nightly toolchain here) | Fuzz targets, simulator | Virtual clock tests | |
+| qlog / event logging | No | not audited | not audited | |
+| WebTransport / HTTP/3 | No | not audited | not audited | Native MoQ over raw QUIC only |
+| Platforms | Linux fast path; macOS and Windows use a portable UDP fallback (not tried by hand) | Windows, macOS, Linux | Linux only | CI builds Linux (x86_64 and arm64) by default; macOS and Windows build only on demand (manual run, `platforms` input), non-blocking, and have not run on GitHub yet |
+| Rust MSRV | 1.91 | 1.91 | 1.95 | |
+
+### Interop and performance (loopback, one shared host)
+
+| Peer | Result |
+|---|---|
+| picoquic, msquic | 41-case matrix passes, both directions, including Retry, key update at 500 packets, NAT rebinding, migration and a large ClientHello (`tools/interop.sh`); also passes with the post-quantum build |
+| kuic | Passes as client and server (Retry, key update) |
+| Bulk transfer, native pairs, 200 MB download | quicst 9.0 Gbit/s, msquic 9.1, picoquic 6.6, kuic 3.0, mvfstr 10.9 with GSO and pacing off (BENCHMARKS caveats: differences under about 30% are noise) |
+| Idle memory per stream | quicst about 547 bytes, picoquic about 583, kuic about 650 to 700, msquic about 5,270 |
+
+### Integration surface
+
+| Surface | What exists | Done (Linux): classic BPF on the first connection ID byte, long headers by 4-tuple hash. No handoff between generations |
+|---|---|---|
+| C API (`quic-capi`, `quicst.h`) | Polling, no callbacks, C11 and C++17 header, struct_size rule, built-in UDP driver, thread-safe waker, tickets and 0-RTT, preferred address, reliable reset, stream reports, flush query, TLS provider and key-exchange group queries | A header-compatibility check in CI |
+| JNI (`quic-jni`) and the red5 relay | Third QUIC transport next to picoquic and quiche: server, outbound client, relay peering, moq-lite-06 (moql://) peering, certificate reload, tickets, preferred address (system property or environment variable) | WebTransport (needs HTTP/3); https:// Lite peers are refused; qlog |
+| libmoq (moq5) | Client facade and a polled server listener (`moq_quicst_listener_t`), reliable reset, commit/close reports, stream-drain scheduling, `poll_flush` | The service endpoint is client-only, so the listener is reachable only through the adapter API; no TSAN or valgrind run |
+| moqxr | `--libmoq-backend quicst`; builds with no picoquic at all | |
+| End to end | moqxr publisher, Java relay on quicst, libmoq receiver, draft 16: 603 objects received in every one of six runs (drain on and off) | Other relays only partly (imquic accepted SETUP and the announce but its catalog flow did not reach the receiver) |
+
+## Upstream audit (2026-12-11)
+
+Audited against source, not only READMEs:
+
+- moq-dev/moq `ec26aece6785b340828e5ba715babcf2ebf4c2ff` (`rs/kuic`, `rs/kuic-sock`, `rs/kongest`, `rs/moq-uring`)
+- meta/mvfst `b7beca1cdbdae298ed83ea2e937ee9387141204a` (`mvfstr`)
+- crates.io: `kuic 0.1.2`, `kuic-sock 0.1.1`, `kongest 0.1.2` (a scratch crate depending on all three passes `cargo check`; `mvfstr_*` is not published)
+
+Claims below are documented or source-verified capabilities, not measured benchmarks.
+
+| Capability | kuic | mvfstr | What quicst did |
+|---|---|---|---|
+| Sans-I/O QUIC v1 | Yes (hard fork of quinn-proto) | Yes, native core | Wrote our own core; kuic is the test oracle |
+| Rustls TLS 1.3 | Yes (rind-backed provider) | Yes (aws-lc-rs or ring) | Kept (rustls; no custom crypto) |
+| BBR3 | `kongest`, default | Yes (mvfst behaviour) | Own BBR (v1 state machine); compared in BENCHMARKS |
+| CUBIC | `kongest` | Yes (RFC 9438) | Implemented |
+| NewReno | **No** (kongest has bbr3, cubic, gcc, scream, unlimited) | Yes | Implemented (default), for interop and benchmarks |
+| GCC / SCReAMv2 | `kongest` | No | Not implemented |
+| Multipath (RFC 10069) | **Negotiated, but only path 0 runs**; limits over 1 are refused; max_paths is crate-private | Not documented | Not implemented |
+| Stream scheduling | Send groups, strict group priority, deficit round robin, `i64` stream priority | Urgency + incremental (RFC 9218 style) | Own per-stream priority; `quic-scheduler` removed |
+| DATAGRAM (RFC 9221) | Yes, scheduled with streams by priority | Yes, off unless configured | Implemented |
+| In-place packet build | `poll_transmit` writes into a caller `Vec<u8>`; zero-copy TX pool contract is planned upstream (`quest/m4/relay-fast-path/quic-engine.md`) | Builds and seals in a UDP backend buffer, no allocation | Own build path; not benchmarked against this contract |
+| `recvmmsg` | Yes (`kuic-sock`) | Yes | Not used (`recvmsg` with GRO) |
+| `sendmmsg` | **Not found** in `kuic-sock` (uses `sendmsg` + GSO) | Yes | Implemented, opt-in; about 8% on a loopback fan-out, GSO bursts carry most of the gain |
+| UDP GSO / GRO | Yes (`kuic-sock::udp`, fork of quinn-udp) | Yes | Have (see the table above) |
+| io_uring driver | Yes (`moq-uring`) | No | Not done |
+| SO_REUSEPORT worker steering | Yes (CID-sharded classic BPF, handoff between generations) | Yes (reuseport program) | Not done |
+| 0-RTT | Disabled by design | Limited | Implemented, opt-in |
+| PMTU discovery | Yes (`connection/mtud.rs`) | Yes (probe by bisection up to `max_mtu`, default 1452; no black-hole detection yet) | Have (see the table above) |
+| ECN | Classic ECN for BBR3 | Not marked ECN-capable | Have (see the table above) |
+| QUIC v2 | No (v1 only) | No | Not planned |
+| Client-initiated migration | Not documented | **No** (passive server-side only) | Have (`quic-proto`: connection ID pool, path validation, passive and client-initiated migration; see BENCHMARKS) |
+| Fuzz / simulation | Fuzz targets, seeded simulator (`kio`), benches with instruction counts | Sans-I/O virtual clock tests | Own mutation tests; kuic's targets not reused |
+| Windows / macOS | Yes via `kuic-sock` | **Linux only** | Portable fallback plus Linux fast path, as planned |
+| Rust MSRV | 1.91 | 1.95 | Project MSRV is 1.91 |
+
+## Reference stacks to compare (audit pending)
+
+Not yet source-audited for this matrix. Only facts confirmed in the local checkouts are listed.
+
+| Stack | Perf tool in tree | Notes |
+|---|---|---|
+| msquic | `src/perf` (`secnetperf`), implements draft-banks-quic-performance | `-cc:<cubic,bbr>`, `-exec:<lowlat,maxtput,...>`; our interop and throughput peer |
+| picoquic | quicperf (`picoquictest/quicperf_test.c`, `picoquicfirst/picoquicdemo.c`) | Current moqxr and red5-moq-relay backend; our interop and throughput peer |
+| quiche | not checked | Current red5-moq-relay JNI backend |
+
+**Caution:** feature claims are not a reason to replace a working implementation; choose per module with measured CPU/throughput/latency and compatible behavior.

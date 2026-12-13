@@ -1,0 +1,123 @@
+quicst versioning and release policy
+====================================
+
+Status: proposed with the first release in mind. quicst is 0.x, unaudited, and nothing is
+published to crates.io (every crate has publish = false). What is "released" today is a tag, the
+native libraries built from it, and the C header that goes with them.
+
+1. What is versioned
+
+One version for the whole workspace, SemVer, written once in each crate's Cargo.toml (they must
+all match; tools/release-check.sh checks it). qs_version() returns it. Git tags are vMAJOR.MINOR.PATCH.
+Pre-releases: v0.2.0-rc.1. There are no per-crate versions: the crates are not separately usable.
+
+The public surfaces, in the order consumers feel a break:
+
+  a. The C API: crates/quic-capi/include/quicst.h and the symbols of libquic_capi. This is what
+     libmoq (moq5), moqxr and any other native embedder compile and link against.
+  b. The JNI library libquicst_jni and its Java contract: the native method names and signatures
+     the relay declares in org.red5.server.net.quicst.QuicstServer and QuicstClient (JNI binds by
+     name, so a rename breaks the relay at load or call time).
+  c. Behaviour on the wire: transport parameters offered, extensions enabled by default,
+     ALPN handling. A peer notices these.
+  d. The Rust crate APIs (quic-proto and friends). Internal until a crate is published; they may
+     change in any release. Do not depend on them from outside the workspace.
+
+2. What a version number means (0.x)
+
+Until 1.0, MINOR is the breaking-change number and PATCH is everything compatible:
+
+  PATCH  bug fixes, performance, documentation, new C functions, new enum values, new struct fields
+         appended under the struct_size rule (below), new cargo features, new tools.
+  MINOR  anything that can break an embedder: removing or changing a C function, field or enum
+         value; changing a JNI native signature; changing a default that alters behaviour (for
+         example congestion control, an extension turned on or off, idle timeout); raising the
+         minimum Rust version; dropping a platform.
+  1.0    when the C ABI and JNI contract have been stable across at least two minor releases, the
+         engine has had an external review, and interop is exercised in CI against picoquic and
+         msquic. From 1.0 on, MAJOR is the breaking-change number and MINOR is additive.
+
+3. C ABI rules (these are what let an old binary keep working against a new library)
+
+  - Config and info structs start with struct_size and are only ever extended at the END. The
+    library reads only the fields the caller's struct_size covers and defaults the rest. Never
+    reorder, resize or repurpose a field.
+  - Enum values (qs_event_kind, QS_ERR_*, QS_CC_*) are never renumbered or reused. New values are
+    appended; callers must ignore event kinds they do not know (the examples and the JNI layer do).
+  - A function is never changed in place. Add qs_foo2 and keep qs_foo, then remove qs_foo in the
+    next MINOR with a note in the release text.
+  - The header must compile as C11 and C++17 with warnings as errors (tools/capi-test.sh).
+  - The test for "did the ABI change" is the previous release's header and C tests built against
+    the new library. Until that automation exists, the release check is a manual diff of
+    quicst.h against the previous tag, and every changed line is classified as above.
+
+4. Compatibility promises worth stating
+
+  - Rust: MSRV is rust-version in the workspace Cargo.toml (1.91). Raising it is a MINOR change and
+    is announced. CI and the release check build and test on MSRV and on stable.
+  - Platforms: Linux (GSO/GRO, ECN) is the supported fast path and the only default CI and release
+    target. macOS and Windows use the portable UDP fallback and are best effort until someone runs
+    them in anger; native.yml builds them only on demand (manual run, platforms input) and treats a
+    failure there as non-blocking. Linux native libraries are built in an Ubuntu 22.04 container so they
+    need glibc 2.34 or newer.
+  - TLS: the default build uses rustls with ring. The post-quantum build (cargo feature
+    post-quantum, aws-lc-rs) has the same C ABI; qs_tls_provider() says which one a library is.
+    Both variants are released from the same tag; the post-quantum files carry the suffix
+    -pq in their artifact directory (for example native/linux-x86_64-pq/).
+  - Extensions that are still drafts (RESET_STREAM_AT today) are enabled only while the draft is
+    stable enough that a peer without it simply does not negotiate it. If a draft changes
+    incompatibly, the codepoint changes in a MINOR release and the old one is dropped.
+  - Dependencies: Cargo.lock is committed and builds use --locked. kuic is pinned exactly and
+    is used only by the test harness and perf tool (a swappable oracle, ADR-0003), never by the
+    shipped libraries.
+
+5. Branches, tags and what gets fixes
+
+  - main is always releasable: fmt, clippy -D warnings, tests on stable and MSRV pass.
+  - Releases are cut from main and tagged vX.Y.Z. No release branches until there is a second
+    supported line; then release/0.N holds fixes for the older line.
+  - Security fixes follow SECURITY.md: the latest commit on main and the most recent 0.x release.
+    A fix is released as a PATCH of the latest MINOR and, when the older line is still in use by
+    the relay, backported to it by agreement.
+
+6. Cutting a release
+
+  1. Pick the version from section 2. Set it in every crates/*/Cargo.toml, run cargo build
+     --workspace so Cargo.lock follows, and commit "Release X.Y.Z".
+  2. Run tools/release-check.sh X.Y.Z [picoquicdemo certdir secnetperf msquic-lib-dir]. It checks
+     the versions agree, formatting, clippy for both TLS variants, tests on stable and MSRV, the C
+     test in both variants, and (when the peer binaries are given) the interop matrix. Fix
+     anything it reports; do not tag over a failure.
+  3. Diff quicst.h against the previous tag (section 3) and the relay's native declarations
+     against the JNI exports (a missing or renamed export is the usual JNI break). Run
+     tools/relay-integration.sh against the relay checkout.
+  4. Write the release text (what changed, any MINOR-level break, new defaults, known gaps) from
+     docs/punchlist.txt and the commit log. Put it in the tag annotation and the GitHub release.
+     A CHANGELOG file is added at the first tagged release; until then the release text is the
+     record.
+  5. Tag vX.Y.Z and push the tag. native.yml builds the Linux native libraries (x86_64 and
+     arm64, both TLS variants) from the tag. macOS and Windows are NOT built by default: start the
+     workflow by hand with platforms=all (or macos, windows, linux+macos) when a release should carry
+     them; download the merged artifact quicst-native-all (it holds both the default and
+     the -pq directories) and attach it to the GitHub release as a draft. Smoke-test one
+     artifact (load libquic_capi, run tools/capi-test.sh against it, or run the relay with it)
+     before publishing.
+  6. Publish the release. Bump main to the next development version only when the next change
+     needs it (a PATCH bump is not needed between releases).
+  7. Tell the consumers: moq5 and moqxr rebuild against the new header; the relay bundles the
+     libraries via its quicst Maven profile and bumps the version it expects.
+
+7. Deprecation
+
+A function, option or setting that will go is marked deprecated in quicst.h and in the release
+text for at least one MINOR before it is removed, unless it is a security problem or was never
+usable. Behaviour changes to defaults get the same notice.
+
+8. Open items for this policy
+
+  - native.yml builds the post-quantum variant (native/<platform>-pq/) but that workflow has not run on
+    GitHub yet; the first run may need fixes (aws-lc-sys on the Ubuntu 22.04 container and on
+    Windows, the glibc floor of the pq libraries).
+  - ABI diffing is manual (section 3); an abidiff or header-compat job in CI would replace it.
+  - The relay's expected quicst version is not checked at load time; a version handshake between
+    libquicst_jni and QuicstServer would turn a mismatched pair into a clear error.

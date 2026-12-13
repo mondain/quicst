@@ -1,0 +1,23 @@
+[package]
+name = "quic-perf"
+version = "0.1.0"
+description = "QUIC performance protocol (draft-banks-quic-performance, ALPN perf) server and client on kuic"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+bytes = "1"
+kio = "0.7"
+kuic = "=0.1.2"
+quic-harness = { path = "../quic-harness" }
+quic-proto = { path = "../quic-proto" }
+quic-driver = { path = "../quic-driver" }
+rustls = { version = "0.23.47", default-features = false, features = ["std", "ring"] }
+
+[features]
+# Count live heap bytes in the perf binary (printed by `server --verbose 1` once a second).
+heap-stats = []
+# TLS through aws-lc-rs: offers the hybrid post-quantum group X25519MLKEM768 first.
+post-quantum = ["rustls/aws-lc-rs", "rustls/prefer-post-quantum"]

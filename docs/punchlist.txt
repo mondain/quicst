@@ -1,0 +1,116 @@
+quicst punch-list (ordered)
+Status: [ ] todo  [~] in progress  [x] done
+
+A. Verify what exists
+ [x] A1 Re-run after final capi/jni edits: cargo fmt --check, clippy -D warnings,
+        cargo test --workspace, cargo +1.91 test, tools/capi-test.sh, tools/interop.sh
+ [x] A2 moq5 endpoint_quicst_smoke re-run (QsConnInfo grew)
+ [x] A3 Full red5-moq-relay test suite (picoquic regression check)
+ [x] A4 Live-check JNI features: peer address, keep-alive, cert reload,
+        send diagnostics, path-quality callbacks, datagrams
+ [x] A5 Collect matrix / idle-memory benchmark results (background run)
+
+B. Publishing basics (after user runs git init)
+ [x] B1 CI workflow: fmt, clippy, test (1.91 + stable), capi-test, interop;
+        ubuntu-24.04, checkout@v5, no third-party actions
+ [x] B2 Provenance ledger exists; nothing ported yet so no NOTICE needed (add one with the first port
+        and for shipped binaries' third-party licences)
+ [x] B3 Crate metadata (MIT, publish=false), SECURITY.md, and the versioning and release policy (docs/RELEASING.txt,
+        gate: tools/release-check.sh <version>). qs_version() now reports the Cargo version.
+
+C. Hardening
+ [x] C1 Done: stable mutation-fuzz tests (quic-wire/tests/robustness.rs, quic-proto/tests/inject.rs:
+        valid Initials with random frames). Coverage-guided runs (2026-12-12, fuzz/, 30 min per target): initial_frames
+        found a remote panic in stream reassembly (a frame inside a held out-of-order chunk), reachable before
+        authentication and by an honest peer's re-split retransmission; fixed with regression tests, then clean.
+        wire_frames, wire_headers, endpoint_datagram clean.
+        Target `established` (two connected endpoints; arbitrary 1-RTT frames, application calls, reordered,
+        duplicated and lost datagrams): 30 min on 8 cores, clean; it finds the reassembly panic again when the fix
+        is removed. Build it with `cargo +nightly fuzz build -s none established` (the handshake per input is slow
+        under ASan) and run the binary with -jobs/-workers. Todo: capi entry-point fuzzing
+ [x] C2 Audited. Fixed: handshake timeout (10 s), max_connections, max_pending_handshakes (auto-Retry
+        above it), out-of-order chunk cap, datagram receive cap, NEW_CONNECTION_ID/retire caps, replay
+        floor, RESET_STREAM final-size vs window. Verified OK: 3x amplification, 1200-byte Initial,
+        Retry, VN, stateless reset, flow control, ACK validation, no wire-reachable panics.
+        Also fixed: Initial authenticated before state is created, optimistic-ACK detection (skipped
+        1-RTT packet numbers), stateless resets limited to half the response queue.
+        Not done (low): cap on streams opened by one frame when the stream limit is configured large
+ [x] C3 Audited. Fixed (jni): waker use-after-free, panic containment + teardown of the network thread,
+        startup-failure leaks, sessions closed and reported on stop, command queue cap, poll backoff,
+        fin_seen cleanup on reset, catch_unwind on every JNI export, cancel flag for commands that
+        time out, capi length checks, qs_poll driver restore, waker guards, overflow. Known leftover:
+        fin_seen keeps 16 bytes per finished stream until the connection closes
+ [x] C4 Benchmark write-up: docs/BENCHMARKS.md (matrix, idle memory, re-check after hardening)
+
+D. Feature gaps
+ [x] D1 Congestion control: CUBIC (RFC 9438) and compact BBR v1, selectable per connection (default stays
+         NewReno). Also fixed a pacer livelock at rates under 1 MB/s that this work exposed.
+ [x] D2 ECN (ECT(0) marking, receive counts, RFC 9000 13.4.2 validation, CE as a congestion signal) and
+        PMTU black-hole fallback to 1200 after 3 probe timeouts. Needs ecn=true (default) and an I/O layer
+        that sets/reads TOS: quic-udp/quic-driver do on Linux; custom drivers call handle_datagram_ecn and
+        tx_ecn, otherwise validation fails once and marking stops.
+ [x] D3 Session resumption, 0-RTT (client sends, server accepts, refused data is re-sent), NEW_TOKEN (server
+        issues, client keeps, server skips Retry for it). C API: enable_0rtt, ticket_key, qs_conn_early_data;
+        relay maps server.enable.0rtt and the shared ticket key. rustls refuses 0-RTT under a shared
+        (stateless) ticket key, so those two settings do not combine. Not tested against picoquic/msquic 0-RTT.
+ [x] D4 Server preferred_address (RFC 9000 9.6): server advertises it with its own connection ID and reset token;
+        client moves there after the handshake is confirmed, validates with PATH_CHALLENGE, falls back to the
+        dialled address if it does not answer. C API: preferred_addr, use_preferred_addr. A client now ignores
+        server packets from other addresses instead of following them (only servers follow a peer).
+        Also: real-socket C test (crates/quic-capi/tests/c/preferred.c: wildcard-bound server advertises 127.0.0.2,
+        client moves and echoes; use_preferred_addr=0 stays), JNI/Java setting (QuicstServer.setPreferredAddress,
+        -Dquicst.preferredAddress or QUICST_PREFERRED_ADDRESS) with a relay integration test over real sockets.
+        Not done: a relay config-file key (the setting is a system property / env var); not tested against picoquic/msquic;
+        NAT/load-balancer deployments untested.
+
+E. Packaging and integration
+ [x] E1 CI builds native libs per platform (.github/workflows/native.yml), artifacts only. Linux legs verified
+        locally in an ubuntu:22.04 container (glibc 2.34); the workflow itself, and the macOS/Windows legs,
+        have not run on GitHub yet. macOS and Windows are on demand only (manual run, `platforms` input: macos,
+        windows, linux+macos, all); push, pull request and tag runs build Linux only
+ [x] E2 Relay: Java integration test (QuicstServerIntegrationTest, tools/relay-integration.sh), optional
+        'quicst' Maven profile bundles the library into the jar. Stream priorities: not a gap, the relay's
+        transport interface has no priority call (picoquic does not expose one either)
+ [x] E3 Relay outbound connections on quicst: QuicstClient (one client endpoint + thread per connection, ends with it),
+        RelayPeerConnection dials through it when server.quic.implementation=quicst; CA file / insecure honoured;
+        integration test dials the quicst server from Java. moq-lite-06 peering now dials through quicst too
+        (Lite06PeerConnection.quicstConnector, chosen by Lite06Peers when server.quic.implementation=quicst; moql:// only,
+        https:// Lite peers are refused at startup; QuicstLitePeerTest dials a Lite ALPN server and checks the setup bytes).
+        Not done: a full Lite exchange between two relays on quicst, 0-RTT/tickets for outbound links, reuse of one
+        endpoint across peers.
+ [x] E4 moq5 facade. Per-stream reports (engine events StreamCommitted/StreamClosed, C API QS_EV_STREAM_COMMITTED/
+        _CLOSED; adapter feeds on_local_stream_committed and on_peer_stream_terminal, CAP_COMMIT_REPORT); reliable
+        reset (RESET_STREAM_AT, draft-ietf-quic-reliable-stream-reset: wire frame + transport parameter, engine
+        stream_reset_at, qs_stream_reset_at, adapter CAP_RELIABLE_RESET; plain reset when the peer lacks it); server
+        side (moq_quicst_listener_t: one endpoint + thread, polled accept()/wait(), one moq_quicst_managed_t per
+        connection, version from the ALPN; adapters/quicst/tests/test_quicst_listener.c, two clients, 40/40 runs).
+        poll_flush/drain: engine Event::StreamDrained (opt-in Config.stream_drained_events, C report_drained, QS_EV_STREAM_DRAINED)
+        and Connection::send_flushed / qs_conn_flushed; the adapter sets CAP_STREAM_DRAINED and answers
+        moq_quicst_managed_poll_flush from a snapshot the network thread refreshes each pass (client and accepted connections).
+        Not done: the listener is not exercised under TSAN/valgrind; moqxr -> Java relay (quicst) -> libmoq receiver on draft 16 was repeated with the
+        drain capability on and off (--paced --loop, fresh relay each run, 3 runs each): 603 objects received every time, so
+        no difference from drain. Without --paced the receiver's count depends on a race with the publisher (0 to 43); no relay/endpoint-service wiring of the server (the service endpoint is
+        client-only); reliable reset unproven against other stacks.
+
+F. Later
+ [x] F1 Post-quantum build (CI: ci.yml job post-quantum; native.yml builds every platform twice, native/<platform>-pq/;
+        not yet run on GitHub): cargo feature `post-quantum` (quic-proto, quic-capi, quic-jni, quic-perf) switches TLS from ring to
+        aws-lc-rs, which offers X25519MLKEM768 first and falls back to classical groups. qs_tls_provider(), qs_conn_kx_group(),
+        Connection::key_exchange_group(). Tests: hybrid negotiated, survives loss of its multi-packet flights, classical
+        fallback; C API check; interop matrix passes with a PQ client. Not done: PQ signatures (ML-DSA), a PQ artifact in
+        native.yml, relay Maven profile for it, confirmation that picoquic/msquic ever pick the hybrid group.
+ [x] F3 Scratchpad cleaned (464 MB of logs, backups, dep tests, old build trees). Kept for verification: pq/ (picoquicdemo), mq2/ (msquic secnetperf), moq5-quicst/ (moq5 test build).
+ Out of scope for now: WebTransport/HTTP3, qlog
+
+Fuzzing how-to (needs a nightly toolchain and `cargo install cargo-fuzz`):
+  cd fuzz && cargo +nightly fuzz run initial_frames     # also: wire_frames, wire_headers, endpoint_datagram, established (-s none)
+
+[x] G1 sendmmsg batch send (opt-in) and SO_REUSEPORT worker groups with connection-ID steering (quic-udp, quic-driver, C ABI qs_bind_group).
+    Also qs_bind_reuseport, JNI QuicstServer.setWorker, moq5 listener worker_index/worker_count (tested).
+    Also recvmmsg (opt-in) and relay workers (-Dquicst.workers=N, tested end to end with moqxr -> relay -> libmoq).
+    Fan-out comparison (tools/fanout.sh) and the mvfstr target: single connection about 3% ahead of mvfstr,
+    fan-out level with it; endpoint bursts per connection, inline sent-packet records, zero-copy stream_write_shared.
+    Shared writes are in the C ABI, JNI/Java and the moq5 adapter.
+    The relay forwards large payloads through shared buffers (docs/BENCHMARKS.md, relay fan-out) and retries a FETCH refused as overloaded.
+    The publisher session death at about 125 subscribers is fixed (relay FINs its request streams; quicst adapter declares HOLD_BIDI_INPUT).
+    Open: the relay does not coalesce identical upstream FETCHes; both mmsg paths measured on loopback only; session tickets are per worker unless a shared ticket key is set.

@@ -1,0 +1,456 @@
+//! A small blocking I/O driver for [`quic_proto::Endpoint`]: owns one UDP socket, moves
+//! datagrams between it and the endpoint with batching (GSO on send, GRO on receive), and
+//! sleeps until the next packet or timer. Applications that want their own event loop use
+//! `quic-proto` directly and skip this crate.
+//!
+//! The send batch size adapts: a burst of 64 datagrams lands in the receiver's socket buffer
+//! at once, and a receiver with the default buffer drops part of it, while others take it and
+//! run faster with big batches. The cap starts at the maximum, halves when packets are declared
+//! lost and creeps back up while sending is loss free (measured against a picoquic client:
+//! 3.5 Gbit/s at a fixed 64, 4.9 at 8).
+
+use quic_proto::{Endpoint, Instant};
+use quic_udp::{MAX_BATCH_BYTES, MAX_GSO_SEGMENTS, Outgoing, UdpSocket};
+use std::io;
+use std::net::SocketAddr;
+use std::time::{Duration, Instant as Wall};
+
+/// Room the engine may need for one datagram (covers a 9000-byte jumbo-frame MTU).
+pub const DGRAM_ROOM: usize = 9216;
+
+const MIN_CAP: usize = 4;
+/// Slots of 64 KiB (room for a whole GRO burst each) when receiving with `recvmmsg`.
+const RX_SLOTS: usize = 8;
+const RX_SLOT: usize = 65536;
+/// Messages (each a GSO burst to one peer) gathered before one `sendmmsg`.
+const MAX_MSGS: usize = 32;
+/// Transmit buffer when several bursts are gathered: room for a few full ones.
+const MULTI_TX_BYTES: usize = 4 * MAX_BATCH_BYTES + DGRAM_ROOM;
+/// Datagrams to send without loss before the batch cap grows by 2.
+const GROW_AFTER: u64 = 4096;
+
+/// One UDP socket, its buffers and the clock the endpoint runs on.
+pub struct Driver {
+    sock: UdpSocket,
+    start: Wall,
+    rx: Vec<u8>,
+    /// Receive with one `recvmmsg` into `RX_SLOTS` slots instead of one `recvmsg`.
+    multi_rx: bool,
+    rx_meta: Vec<quic_udp::Received>,
+    tx: Vec<u8>,
+    max_segs: usize,
+    trace: bool,
+    cap: usize,
+    lost_seen: u64,
+    clean_datagrams: u64,
+    sent_seen: u64,
+    /// Gather the bursts of one pass (to any peers) and send them with one `sendmmsg`.
+    multi: bool,
+    pend: Vec<Pending>,
+    /// Position in a `SO_REUSEPORT` group, if this driver belongs to one.
+    shard: Option<usize>,
+}
+
+/// A burst waiting in the transmit buffer: `start..end` goes to `to` in `seg`-byte datagrams.
+struct Pending {
+    to: SocketAddr,
+    start: usize,
+    end: usize,
+    seg: usize,
+    ecn: u8,
+}
+
+impl Driver {
+    /// Bind a UDP socket at `addr`.
+    pub fn bind(addr: SocketAddr) -> io::Result<Self> {
+        Self::from_socket(UdpSocket::bind(addr)?)
+    }
+
+    /// Bind `n` drivers that share `addr` for `n` worker threads (`SO_REUSEPORT`, steered by
+    /// connection ID; see [`quic_udp::bind_group`]). Driver `i` must serve an endpoint whose
+    /// `Config::cid_shard` is `Some(i)`, or [`Endpoint::set_cid_shard`] called with it, so every
+    /// packet of a connection, even after a migration, reaches the worker that owns it.
+    /// Linux only.
+    pub fn bind_group(addr: SocketAddr, n: usize) -> io::Result<Vec<Self>> {
+        quic_udp::bind_group(addr, n)?
+            .into_iter()
+            .enumerate()
+            .map(|(i, sock)| {
+                let mut d = Self::from_socket(sock)?;
+                d.shard = Some(i);
+                Ok(d)
+            })
+            .collect()
+    }
+
+    /// Bind member `index` of `count` for callers that start their workers one at a time; see
+    /// [`quic_udp::bind_member`] for the ordering rules. Give the endpoint
+    /// `Endpoint::set_cid_shard(Some(index as u8))` (the C API does this).
+    pub fn bind_member(addr: SocketAddr, index: usize, count: usize) -> io::Result<Self> {
+        let mut d = Self::from_socket(quic_udp::bind_member(addr, index, count)?)?;
+        d.shard = Some(index);
+        Ok(d)
+    }
+
+    /// This driver's index in its `SO_REUSEPORT` group (the value for `cid_shard`), if it has one.
+    pub fn shard(&self) -> Option<usize> {
+        self.shard
+    }
+
+    /// Send the datagram bursts of each pass to all their peers with one `sendmmsg` (up to 32
+    /// bursts) instead of one `sendmsg` per burst. Helps when one endpoint talks to many peers
+    /// at once, such as a relay fanning out; changes nothing for a single peer. Also set by
+    /// `QUIC_SENDMMSG=0|1`. Off by default.
+    pub fn set_send_many(&mut self, on: bool) {
+        self.multi = on;
+        let want = if on {
+            MULTI_TX_BYTES
+        } else {
+            MAX_BATCH_BYTES + DGRAM_ROOM
+        };
+        self.tx.resize(want, 0);
+    }
+
+    /// Receive up to 8 reads (each possibly a GRO burst) per syscall with `recvmmsg` instead of
+    /// one `recvmsg`. Helps when many peers each send a little; costs 512 KiB of receive buffer.
+    /// Also set by `QUIC_RECVMMSG=0|1`. Off by default.
+    pub fn set_recv_many(&mut self, on: bool) {
+        self.multi_rx = on;
+        self.rx
+            .resize(if on { RX_SLOTS * RX_SLOT } else { RX_SLOT }, 0);
+    }
+
+    fn from_socket(sock: UdpSocket) -> io::Result<Self> {
+        let max_segs = std::env::var("QUIC_PERF_MAX_SEGS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .map_or(MAX_GSO_SEGMENTS, |n: usize| n.clamp(1, MAX_GSO_SEGMENTS));
+        let multi_rx = std::env::var("QUIC_RECVMMSG").is_ok_and(|v| v != "0");
+        let multi = std::env::var("QUIC_SENDMMSG").is_ok_and(|v| v != "0");
+        Ok(Self {
+            sock,
+            start: Wall::now(),
+            rx: vec![
+                0u8;
+                if multi_rx {
+                    RX_SLOTS * RX_SLOT
+                } else {
+                    RX_SLOT
+                }
+            ],
+            multi_rx,
+            rx_meta: Vec::new(),
+            tx: vec![
+                0u8;
+                if multi {
+                    MULTI_TX_BYTES
+                } else {
+                    MAX_BATCH_BYTES + DGRAM_ROOM
+                }
+            ],
+            max_segs,
+            trace: std::env::var_os("QUIC_PERF_TRACE").is_some(),
+            cap: MAX_GSO_SEGMENTS,
+            lost_seen: 0,
+            clean_datagrams: 0,
+            sent_seen: 0,
+            multi,
+            pend: Vec::new(),
+            shard: None,
+        })
+    }
+
+    /// Address the socket is bound to.
+    pub fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.sock.local_addr()
+    }
+
+    /// A handle other threads use to cut a [`Driver::wait`] short.
+    pub fn waker(&self) -> quic_udp::Waker {
+        self.sock.waker()
+    }
+
+    /// The driver's clock, the time base the endpoint must be used with.
+    pub fn now(&self) -> Instant {
+        Instant::from_micros(1_000_000 + self.start.elapsed().as_micros() as u64)
+    }
+
+    /// Wait for a datagram or for the endpoint's next timer, at most `max` (`None`: until
+    /// something happens). Returns whether the socket is readable.
+    pub fn wait(&self, ep: &Endpoint, max: Option<Duration>) -> io::Result<bool> {
+        let now = self.now();
+        let until_timer = ep
+            .poll_timeout()
+            .map(|t| Duration::from_micros(t.as_micros().saturating_sub(now.as_micros())));
+        let timeout = match (max, until_timer) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        self.sock.wait_readable(timeout)
+    }
+
+    /// Move datagrams between the socket and the endpoint and run due timers. Returns true if
+    /// anything moved.
+    pub fn pump(&mut self, ep: &mut Endpoint) -> io::Result<bool> {
+        let mut moved = false;
+        loop {
+            if self.multi_rx {
+                self.rx_meta.clear();
+                match self
+                    .sock
+                    .recv_many(&mut self.rx, RX_SLOT, &mut self.rx_meta)
+                {
+                    Ok(_) => {
+                        for (i, r) in self.rx_meta.iter().enumerate() {
+                            let base = i * RX_SLOT;
+                            for d in r.datagrams() {
+                                let range = base + d.start..base + d.end;
+                                if self.trace {
+                                    eprintln!(
+                                        "{:>8}us RX {} bytes from {} first={:#04x}",
+                                        self.start.elapsed().as_micros(),
+                                        d.len(),
+                                        r.from,
+                                        self.rx[range.start]
+                                    );
+                                }
+                                let now = self.now();
+                                ep.handle_datagram_ecn(now, r.from, r.ecn, &mut self.rx[range]);
+                            }
+                        }
+                        moved = true;
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(e) if e.kind() == io::ErrorKind::ConnectionReset => continue,
+                    Err(e) => return Err(e),
+                }
+                continue;
+            }
+            match self.sock.recv(&mut self.rx) {
+                Ok(r) => {
+                    for d in r.datagrams() {
+                        if self.trace {
+                            eprintln!(
+                                "{:>8}us RX {} bytes from {} first={:#04x}",
+                                self.start.elapsed().as_micros(),
+                                d.len(),
+                                r.from,
+                                self.rx[d.start]
+                            );
+                        }
+                        let now = self.now();
+                        ep.handle_datagram_ecn(now, r.from, r.ecn, &mut self.rx[d]);
+                    }
+                    moved = true;
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) if e.kind() == io::ErrorKind::ConnectionReset => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        let now = self.now();
+        if ep.poll_timeout().is_some_and(|t| t <= now) {
+            ep.handle_timeout(now);
+            moved = true;
+        }
+        self.adapt_batch(ep);
+        moved |= self.transmit(ep)?;
+        Ok(moved)
+    }
+
+    fn batch_cap(&self) -> usize {
+        self.cap.min(self.max_segs)
+    }
+
+    /// Halve the batch cap on loss, grow it after a stretch without.
+    fn adapt_batch(&mut self, ep: &mut Endpoint) {
+        if ep.len() > 8 {
+            return; // many connections: leave the cap alone
+        }
+        let (mut lost, mut sent) = (0u64, 0u64);
+        for h in ep.handles() {
+            if let Some(c) = ep.connection(h) {
+                let st = c.stats();
+                lost += st.packets_lost;
+                sent += st.datagrams_sent;
+            }
+        }
+        if lost > self.lost_seen {
+            self.cap = (self.cap / 2).max(MIN_CAP);
+            self.clean_datagrams = 0;
+        } else {
+            self.clean_datagrams += sent.saturating_sub(self.sent_seen);
+            if self.clean_datagrams >= GROW_AFTER {
+                self.cap = (self.cap + 2).min(MAX_GSO_SEGMENTS);
+                self.clean_datagrams = 0;
+            }
+        }
+        self.lost_seen = lost;
+        self.sent_seen = sent;
+    }
+
+    /// Gather datagrams for one destination into a single buffer and hand them to the kernel
+    /// together (GSO): equal-size datagrams back to back, the last one allowed to be shorter.
+    /// With `multi`, the bursts of a whole pass for any peers wait in the buffer and go out in
+    /// one `sendmmsg`.
+    fn transmit(&mut self, ep: &mut Endpoint) -> io::Result<bool> {
+        let mut moved = false;
+        let mut off = 0usize; // end of the data in the buffer
+        let mut bstart = 0usize; // start of the open burst (closed ones are queued before it)
+        let mut segs = 0usize; // datagrams in the open burst
+        let mut seg_size = 0usize;
+        let mut dest: Option<SocketAddr> = None;
+        let mut batch_ecn = 0u8;
+        let mut closed_batch = false;
+        // One clock read serves several datagrams: a burst of 44 takes well under a millisecond.
+        let mut now = self.now();
+        let mut since_clock = 0u32;
+        loop {
+            // Does the open burst have to end before another datagram could join it? Never let a
+            // burst exceed the UDP payload limit: leave room for one more segment.
+            let burst_full = segs > 0
+                && (off - bstart + seg_size > MAX_BATCH_BYTES
+                    || segs >= self.batch_cap()
+                    || closed_batch);
+            let buffer_full = self.tx.len() - off < DGRAM_ROOM;
+            if burst_full || buffer_full {
+                self.queue(dest, bstart, off, seg_size, batch_ecn);
+                bstart = off;
+                segs = 0;
+                dest = None;
+                closed_batch = false;
+                if !self.multi || self.pend.len() >= MAX_MSGS || buffer_full {
+                    self.flush_pending()?;
+                    off = 0;
+                    bstart = 0;
+                }
+                continue;
+            }
+            since_clock += 1;
+            if since_clock >= 8 {
+                now = self.now();
+                since_clock = 0;
+            }
+            let Some((to, n)) = ep.poll_transmit(now, &mut self.tx[off..]) else {
+                // The endpoint has nothing more: send what is gathered.
+                self.queue(dest, bstart, off, seg_size, batch_ecn);
+                self.flush_pending()?;
+                break;
+            };
+            moved = true;
+            let ecn = ep.tx_ecn();
+            if self.trace {
+                eprintln!(
+                    "{:>8}us TX {} bytes to {to} first={:#04x}",
+                    self.start.elapsed().as_micros(),
+                    n,
+                    self.tx[off]
+                );
+            }
+            if segs == 0 {
+                dest = Some(to);
+                batch_ecn = ecn;
+                seg_size = n;
+                segs = 1;
+                off += n;
+            } else if Some(to) == dest && n <= seg_size && ecn == batch_ecn {
+                segs += 1;
+                off += n;
+                if n < seg_size {
+                    closed_batch = true; // a short datagram must be last
+                }
+            } else {
+                // Different destination, mark or a larger datagram: the open burst ends where this
+                // datagram starts, and this datagram opens the next burst.
+                self.queue(dest, bstart, off, seg_size, batch_ecn);
+                if !self.multi || self.pend.len() >= MAX_MSGS {
+                    self.flush_pending()?;
+                    self.tx.copy_within(off..off + n, 0);
+                    off = 0;
+                }
+                bstart = off;
+                dest = Some(to);
+                batch_ecn = ecn;
+                seg_size = n;
+                segs = 1;
+                closed_batch = false;
+                off += n;
+            }
+        }
+        Ok(moved)
+    }
+
+    fn queue(&mut self, dest: Option<SocketAddr>, start: usize, end: usize, seg: usize, ecn: u8) {
+        if let Some(to) = dest
+            && end > start
+        {
+            self.pend.push(Pending {
+                to,
+                start,
+                end,
+                seg,
+                ecn,
+            });
+        }
+    }
+
+    /// Hand every queued burst to the kernel (one `sendmmsg` when `multi`).
+    fn flush_pending(&mut self) -> io::Result<()> {
+        if self.pend.is_empty() {
+            return Ok(());
+        }
+        let res = if self.multi && self.pend.len() > 1 {
+            let msgs: Vec<Outgoing<'_>> = self
+                .pend
+                .iter()
+                .map(|p| Outgoing {
+                    to: p.to,
+                    buf: &self.tx[p.start..p.end],
+                    segment: p.seg,
+                    ecn: p.ecn,
+                })
+                .collect();
+            self.sock.send_many(&msgs).map(|_| ())
+        } else {
+            let mut r = Ok(());
+            for p in &self.pend {
+                r = flush(
+                    &self.sock,
+                    Some(p.to),
+                    &self.tx[p.start..p.end],
+                    p.seg,
+                    p.ecn,
+                );
+                if r.is_err() {
+                    break;
+                }
+            }
+            r
+        };
+        self.pend.clear();
+        match res {
+            Ok(()) => Ok(()),
+            // A full socket buffer or an unreachable peer is packet loss as far as QUIC is concerned.
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+fn flush(
+    sock: &UdpSocket,
+    dest: Option<SocketAddr>,
+    buf: &[u8],
+    seg: usize,
+    ecn: u8,
+) -> io::Result<()> {
+    let Some(to) = dest else { return Ok(()) };
+    match sock.send_ecn(to, buf, seg, ecn) {
+        Ok(()) => Ok(()),
+        // A full socket buffer or an unreachable peer is packet loss as far as QUIC is concerned.
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => Ok(()),
+        Err(e) => Err(e),
+    }
+}

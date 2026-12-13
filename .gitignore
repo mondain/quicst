@@ -1,0 +1,8 @@
+/target/
+/.upstream/
+**/*.profraw
+**/*.profdata
+fuzz/target/
+fuzz/corpus/
+fuzz/artifacts/
+fuzz/Cargo.lock

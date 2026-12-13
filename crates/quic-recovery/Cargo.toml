@@ -1,0 +1,10 @@
+[package]
+name = "quic-recovery"
+version = "0.1.0"
+description = "QUIC loss detection and congestion control (RFC 9002), sans-I/O."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]

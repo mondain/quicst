@@ -1,0 +1,20 @@
+[package]
+name = "quic-jni"
+version = "0.1.0"
+description = "JNI bridge exposing the quicst QUIC server to the red5 MoQ relay (native MoQ over QUIC)"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "quicst_jni"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# Hybrid post-quantum TLS (see quic-capi)
+post-quantum = ["quic-capi/post-quantum"]
+
+[dependencies]
+jni = "0.21"
+quic-capi = { path = "../quic-capi" }

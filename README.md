@@ -1,0 +1,110 @@
+# quicst - a sans-I/O QUIC library for MoQ relays and publishers
+
+<p align="center">
+  <img src="assets/logo.png" alt="Project Logo" width="450">
+</p>
+
+quicst is a small QUIC v1 library written in Rust from the RFCs, with a C API and a Java (JNI) binding. It is meant as an additional transport option for Media over QUIC software, next to stacks such as picoquic and msquic.
+
+## Status
+
+Version 0.1.0, not yet released. The API may change between minor versions (see Versioning and releases), and the code has not had an independent security review.
+
+- Interoperates with unmodified picoquic, msquic and kuic in both directions on the QUIC performance protocol (`tools/interop.sh`, 41 cases, including Retry, migration and key updates).
+- Carries MoQ traffic between moqxr, libmoq and the red5 MoQ relay (see libmoq and moqxr integration).
+- Benchmarked against other stacks on one host over loopback; results, method and caveats are in `docs/BENCHMARKS.md`.
+- The parsers, the handshake and established connections are fuzzed with `cargo fuzz` (`fuzz/`; nightly Rust). The C API and JNI entry points are not.
+- Linux is the supported platform. macOS and Windows use a portable UDP fallback and have not been tried.
+
+Implemented: TLS 1.3 through rustls (optional hybrid post-quantum key exchange), streams and datagrams with flow control, loss recovery with NewReno, CUBIC or BBR, pacing, ECN, path MTU discovery, key updates, connection migration and preferred address, Retry, Version Negotiation and Stateless Reset, session resumption, 0-RTT and NEW_TOKEN, and reliable stream reset (a draft extension).
+
+Not implemented: WebTransport and HTTP/3, qlog, client certificates, post-quantum signatures.
+
+Known limits:
+
+- Performance has not been measured on a network interface or with impaired links.
+- 0-RTT and preferred address have not been tested against other stacks, and reliable reset has not been proven against one.
+- Session tickets are per worker unless a shared ticket key is set.
+
+## Quick start
+
+```bash
+cargo test --workspace                 # build and test (Rust 1.91 or newer)
+cargo build --release -p quic-capi     # C library: target/release/libquic_capi.{so,a}
+cargo build --release -p quic-jni      # Java library: target/release/libquicst_jni.so
+tools/capi-test.sh                     # C client and server smoke test
+```
+
+The C header is `crates/quic-capi/include/quicst.h`.
+
+## Architecture
+
+```text
+ moqxr, libmoq (C/C++)        red5 MoQ relay (Java)        Rust applications
+          |                            |                           |
+      quic-capi  <----------------- quic-jni                       |
+          |                                                        |
+          +--------------------------+-----------------------------+
+                                     |
+          quic-driver + quic-udp   (optional; or bring your own I/O)
+                                     |
+          quic-proto               (the engine: no I/O, no clock)
+                                     |
+          quic-wire      quic-crypto      quic-recovery
+```
+
+The engine takes datagrams and the current time as input and writes packets into buffers the caller provides. Sockets, threads and timers live in separate layers, so an application with its own event loop can drive the engine directly (ADR-0002).
+
+## Approach
+
+The engine is written from the RFCs and drafts, layered and kept as small as possible. Other stacks serve as running peers and test references; porting a small piece from one is allowed with attribution (`docs/PROVENANCE.md`, ADR-0003). `docs/DESIGN_SURVEY.md` records what was borrowed as an idea from each and what was avoided, and `docs/FEATURE_MATRIX.md` compares them. kuic ([moq-dev/moq `rs/kuic`](https://github.com/moq-dev/moq/tree/main/rs/kuic)) is used by the test harness and benchmark tool only, and is not linked into the libraries.
+
+## What is in the repo
+
+- `crates/quic-wire` : our own `no_std`, dependency-free, `forbid(unsafe_code)` wire codec written from RFC 9000/9221 (varints, packet numbers, headers, frames, transport parameters), with RFC test vectors and never-panics tests.
+- `crates/quic-crypto` : packet protection from RFC 9001 on `ring`: Initial secrets, AEAD seal/open in place, header protection, key update, Retry integrity tag, with RFC test vectors. Key-exchange agnostic, so hybrid post-quantum TLS groups need no change here (see ADR-0003).
+- `crates/quic-udp` : batched UDP I/O (Linux GSO/GRO, one syscall per burst), the only crate with `unsafe`.
+- `crates/quic-proto` : the sans-I/O connection engine: handshake via rustls, Initial packets protected with `quic-crypto`, coalesced packets, ACK generation, loss recovery through `quic-recovery`, streams with flow control and stream-count credit, datagrams, close and idle timeout. Tested over an in-memory virtual-time network with up to 30% loss. Interop-tested against unmodified picoquic, msquic and kuic in both directions (`tools/interop.sh`, 41 cases, including Retry, NAT rebinding, migration and automatic key updates); follows and starts 1-RTT key updates (on a schedule, within the AEAD limits), probes the path MTU, paces sending, issues and retires connection IDs, validates and follows peer address changes (NAT rebinding, migration) and can migrate itself, and at the endpoint level answers with Retry (optional), Version Negotiation and Stateless Reset. Our native client/server pair does about 8 Gbit/s on loopback with batched I/O, pacing and path MTU probing (see docs/BENCHMARKS.md for the full matrix and caveats). Idle-connection memory is measured against all four stacks with `tools/measure-idle.sh` (see docs/BENCHMARKS.md).
+- `crates/quic-driver` : blocking UDP driver for the engine (GSO/GRO batching with an adaptive batch cap, timer waits). Used by `quic-perf` and `quic-capi`; applications with their own event loop skip it.
+- `crates/quic-capi` : C API (`include/quicst.h`, cdylib + staticlib) for embedding in moqxr and the Java relay (via FFM/JNI). Polling style with no callbacks: either `qs_bind` + `qs_poll` (built-in driver) or sans-I/O `qs_input`/`qs_output`/`qs_timeout_ms`/`qs_on_timeout`; connections are 64-bit ids; streams, datagrams and events as in the engine. `tools/capi-test.sh` builds it and runs a C client/server smoke test, and checks the header as C11 and C++17. Stream priorities (`qs_stream_set_priority`), keep-alive and a thread-safe waker are in. Session tickets, 0-RTT (`enable_0rtt`, `qs_conn_early_data`) and NEW_TOKEN are in. Gaps: no client certificates, no WebTransport.
+- `crates/quic-jni` : JNI library `libquicst_jni` that gives the red5 MoQ relay quicst as a third QUIC transport next to picoquic and quiche (`server.quic.implementation=quicst` or `MOQ_QUIC_IMPLEMENTATION=quicst`; build with the relay's `scripts/build-quicst-native-library.sh`). One network thread per server owns the endpoint; calls from other threads queue and wake it, and writes the engine cannot take yet wait in a per-stream backlog. Matches picoquic's `QuicTransportOperations`: stream/datagram I/O, reset and stop-sending, per-session keep-alive, queued bytes, send diagnostics, path-quality and congestion state with change callbacks, peer address, close, certificate reload for new connections, and a shared stateless-reset secret. Session tickets and 0-RTT follow the relay settings (`server.enable.0rtt`; the shared ticket key resumes sessions across nodes but, as the TLS library enforces, not with 0-RTT). Outbound relay-to-relay peering (`relay.upstream.*`) dials through quicst too (`QuicstClient`); moq-lite (`moql://`) peering dials through quicst too; `https://` Lite peers still need picoquic. Not available: WebTransport/HTTP/3 (native MoQ only, ALPN moqt-16/18/22 and moq-lite-06), qlog/binlog output.
+- `examples/moqt_probe.cpp` + `tools/moqt-probe.sh` : spike for the moqxr/relay use case. A C++ client built against `quicst.h` connects over raw QUIC to an unmodified imquic MoQ relay, negotiates ALPN `moqt-22`, opens its unidirectional control stream with a SETUP and receives the relay's SETUP on its control stream. It does no subscribe or publish.
+- `crates/quic-recovery` : RFC 9002 loss detection and congestion control, `no_std`, no dependencies, clock-free: RTT estimator, per-space sent history, packet and time thresholds, PTO with backoff, persistent congestion, ECN-CE, and a `Controller` trait with NewReno (default), CUBIC (RFC 9438) and a compact BBR (v1 state machine), chosen per connection through `Config::congestion_control`, `qs_config.congestion_control` or `QUICST_CONGESTION_CONTROL=newreno|cubic|bbr` for the JNI server. Tested with RFC scenarios and a seeded lossy-link simulation (up to 30% loss, no wedging, every packet resolved exactly once).
+- `crates/quic-harness` (tests only) : sans-I/O `Node` around a kuic endpoint (the caller supplies datagrams and time, and collects datagrams to send), an in-memory `Pair`, and a baseline `std` UDP driver (`UdpEndpoint`). Tests cover:
+  - handshake in memory and over UDP on 127.0.0.1
+  - a 1 MiB unidirectional stream transferred in order, byte-for-byte
+  - an unreliable datagram delivered unmodified
+  - a negative test: a client that trusts a different certificate must fail the handshake
+- `crates/quic-perf` : the QUIC performance protocol (draft-banks-quic-performance, ALPN `perf`, batch streams) as a server and client state machine over `Node`, plus a `quic-perf` CLI. Verified to interoperate with picoquic's quicperf (both directions) and with msquic's `secnetperf` server. See `docs/BENCHMARKS.md`.
+- `docs/` : feature matrix, ADRs, benchmark plan, licensing notes.
+- `tools/fetch-upstreams.sh` : clones upstream snapshots into the ignored `.upstream/` for comparison. It does not copy code.
+
+`Cargo.lock` is committed and pins every dependency.
+
+## License
+
+MIT (see `LICENSE`). Dependencies keep their own licenses: `THIRD-PARTY-LICENSES.txt` has the notices for everything linked into the libraries (regenerate with `tools/third-party-licenses.sh`). Ship both files with any binary. Read `docs/LICENSING.md` before importing upstream source. Vulnerability reports: see `SECURITY.md`.
+
+## libmoq and moqxr integration
+
+quicst is a selectable QUIC backend in libmoq (`moq5`), moqxr and the red5 MoQ relay; picoquic stays the default. The integration code belongs to those projects and is not merged into them yet.
+
+- libmoq: `adapters/quicst` is a managed facade over `quic-capi`: a client (one network thread) and a polled server (`moq_quicst_listener_t`: `accept()`/`wait()`, one connection object per accepted client, version from the ALPN). Build with `-DMOQ_BUILD_QUICST_MANAGED=ON -DMOQ_QUICST_ROOT=<this checkout>`; select with `moq_endpoint_cfg_t.backend = MOQ_TRANSPORT_BACKEND_QUICST` (raw QUIC, exact single version). AUTO never resolves to it. Tests: `quicst_listener` (two clients against the listener) and `endpoint_quicst_smoke` (a quicst client against an MsQuic server, a real MoQ SETUP/SUBSCRIBE/object loop).
+- moqxr: `-DOPENMOQ_LIBMOQ_ENABLE_QUICST=ON -DOPENMOQ_QUICST_ROOT=<this checkout>` with `OPENMOQ_USE_LIBMOQ_PUBLISHER=ON`, then `--libmoq-backend quicst`. With `-DOPENMOQ_ENABLE_PICOQUIC=OFF` moqxr builds with no picoquic at all (only the libmoq route is usable then). Verified end to end through the moqx relay on draft 16: a moqxr publisher and a libmoq receiver, both on quicst, delivered the catalog and 142 of 143 media objects (imquic accepted SETUP and the announce, but its catalog flow did not reach the receiver).
+- The facade reports per-stream commit and close, resets reliably when the peer supports RESET_STREAM_AT, schedules streams by send-queue state (`CAP_STREAM_DRAINED`) and answers `moq_quicst_managed_poll_flush()` (nothing local left unacknowledged). Gaps: no WebTransport, and the service endpoint (`moq_endpoint`) is client-only, so the listener is reachable only through the adapter API.
+- Java relay: verified with `QuicstUnifiedMoqServer` serving a moqxr publisher and a libmoq receiver, both on quicst, on draft 16: the catalog and all 143 media objects were delivered. Repeated after the stream-drain work with `--paced --loop` on the publisher (six runs, a fresh relay each, drain capability on and off): the receiver counted 603 CMAF objects every time. A plain run without `--paced` is a race between the receiver's subscription and a two-second file, so its count varies.
+- Native libraries for the relay and other embedders: `.github/workflows/native.yml` builds `libquicst_jni` and `libquic_capi` per platform (by default Linux x86_64 and arm64 only, in an Ubuntu 22.04 container so they need glibc 2.34 at most; macOS and Windows build only on demand, from a manual run with the `platforms` input set to `macos`, `windows`, `linux+macos` or `all`, and a failure there does not fail the run because they use the portable UDP fallback and have not been tried by hand) and uploads them as artifacts laid out as `native/<os>-<arch>/<file>`, plus one merged artifact `quicst-native-all`. Each platform is built twice, the default and the post-quantum variant (staged under `native/<os>-<arch>-pq/`; see Post-quantum TLS below), and on Linux the C test runs against each. Nothing is committed. In the relay, `mvn -Pquicst package` builds the library with cargo and bundles it into the jar, and `mvn -Pquicst -Dquicst.build.skip=true package` bundles libraries already staged under `quicst-jni/build/native` (for example an unpacked CI artifact). `tools/relay-integration.sh` builds this checkout, a C client (`examples/jni_echo_client.cpp`) and the library, and runs the relay's `QuicstServerIntegrationTest` (stream and datagram echo, session details, certificate reload, shutdown with a live session) against them.
+
+## Post-quantum TLS
+
+The default build uses rustls with the `ring` provider, which has no post-quantum key exchange. Build with the cargo feature `post-quantum` (for `quic-capi` / `quic-jni`: `cargo build --release -p quic-capi --features post-quantum`) to use aws-lc-rs instead: the hybrid group X25519MLKEM768 is offered first and the handshake falls back to a classical group when the peer lacks it. The ClientHello then spans two Initial packets and the server flight is larger; the engine handles both (tested with loss). `qs_tls_provider()` reports `ring` or `aws-lc-rs+mlkem`, and `qs_conn_kx_group()` the group a connection used. Cost (in-process, release, both ends, one handshake incl. signatures): ring X25519 about 1.6 ms, aws-lc-rs X25519 about 0.4 ms, aws-lc-rs X25519MLKEM768 about 0.65 ms, one more datagram each way. Run `cargo test -p quic-proto --features post-quantum --release --test post_quantum -- --ignored --nocapture` to reproduce. Needs a C toolchain and cmake to build aws-lc-sys. Certificates and signatures stay classical (no ML-DSA yet).
+
+## Versioning and releases
+
+One SemVer version for the whole workspace; before 1.0 a MINOR bump is the breaking-change number. The C header and the JNI contract are the public surfaces. The policy, the C ABI rules and the release steps are in `docs/RELEASING.txt`; `tools/release-check.sh <version>` is the gate (versions agree, fmt, clippy and tests for both TLS variants on stable and the minimum Rust version, the C test, and the interop matrix when given the peer binaries).
+
+## Many workers: SO_REUSEPORT
+
+On Linux, `qs_bind_group(eps, n, addr)` (C), `Driver::bind_group` (Rust) or `quic_udp::bind_group` bind `n` sockets to one address, one per worker thread. A classic BPF program steers each short header packet to the worker named by the first byte of its destination connection ID, and each worker issues connection IDs that start with its own index (`Config::cid_shard`, set for you by `qs_bind_group`). A connection therefore stays on its worker even when the client changes address. Long header packets use the kernel's 4-tuple hash. For callers that create workers one at a time, `qs_bind_reuseport(ep, addr, index, count)` binds member `index` (create 0, 1, ... in order, same port). The relay exposes it as `QuicstServer.setWorker(index, count)` before each `createServer`, and moq5 as `worker_index` / `worker_count` in `moq_quicst_listener_cfg_t`.
+
+`sendmmsg` batching of the datagrams of one pass to many peers is opt-in (`qs_config.send_many`, `Driver::set_send_many`, or `QUIC_SENDMMSG=1`); on loopback it saved about 8%, so it is off by default. `recvmmsg` (`qs_config.recv_many`, `Driver::set_recv_many`, or `QUIC_RECVMMSG=1`) saved about 21% of receive time with 64 senders, also off by default until measured on a NIC. One buffer can be queued on many streams without copying it: `Connection::stream_write_shared` with a `SharedBytes` in Rust; `qs_buf_new` (copies once) or `qs_buf_wrap` (no copy, release callback) with `qs_stream_write_shared` in C; `createSharedBuffer` and `sendStreamShared` on the Java `QuicstServer`; and in moq5 the quicst adapter passes payloads of 4 KiB and up by reference. The buffer is let go once the bytes are acknowledged, or at once when the stream is reset or the connection closes. `tools/fanout.sh` loads each stack with many clients and reports server CPU per GB; see `docs/BENCHMARKS.md`. The relay runs N workers with `-Dquicst.workers=N` (or `QUICST_WORKERS`, or `server.quicst.workers`).

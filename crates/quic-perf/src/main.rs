@@ -1,0 +1,247 @@
+//! `quic-perf`: a perf-protocol (ALPN `perf`) server and client on kuic.
+//!
+//! The UDP driver here is the plain `std` baseline and polls with a short sleep when idle, so
+//! numbers from this binary measure the baseline driver, not the QUIC core. Use it for
+//! interoperability checks first.
+
+use std::net::{SocketAddr, ToSocketAddrs};
+use std::process::ExitCode;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+use quic_harness::certs::Identity;
+use quic_harness::tls::{self, Trust};
+use quic_harness::{Node, UdpEndpoint};
+use quic_perf::{ALPN, Client, ClientConfig, Server};
+
+const USAGE: &str = "\
+usage:
+  quic-perf server [--engine kuic|own] [--bind ADDR] [--verbose 1] [--workers N (own)]   (default 0.0.0.0:4433)
+  quic-perf client [--engine kuic|own] --target HOST:PORT [--name SNI] [--streams N]
+                   [--up BYTES] [--down BYTES] (--count N | --duration SECS)
+
+--engine own runs on this project's own QUIC engine (quic-proto); kuic is the default.
+quic-perf client --target HOST:PORT --idle N [--hold SECS]  opens N idle connections (own engine) and
+holds them, printing ESTABLISHED: used by tools/measure-idle.sh.
+
+BYTES accepts k/m/g suffixes (powers of 1024). The client does not verify the server
+certificate: it is a benchmark tool for throwaway servers.";
+
+fn parse_bytes(s: &str) -> Result<u64, String> {
+    let (num, mult) = match s.chars().last() {
+        Some('k' | 'K') => (&s[..s.len() - 1], 1u64 << 10),
+        Some('m' | 'M') => (&s[..s.len() - 1], 1 << 20),
+        Some('g' | 'G') => (&s[..s.len() - 1], 1 << 30),
+        _ => (s, 1),
+    };
+    num.parse::<u64>()
+        .map(|n| n * mult)
+        .map_err(|e| format!("bad size {s:?}: {e}"))
+}
+
+#[cfg(feature = "heap-stats")]
+#[global_allocator]
+static ALLOC: quic_perf::heap::Counting = quic_perf::heap::Counting;
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match run(&args) {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("error: {e}\n\n{USAGE}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn run(args: &[String]) -> Result<ExitCode, String> {
+    let (mode, rest) = args.split_first().ok_or("missing mode")?;
+    let mut opts = std::collections::HashMap::new();
+    let mut it = rest.iter();
+    while let Some(flag) = it.next() {
+        let key = flag
+            .strip_prefix("--")
+            .ok_or(format!("unexpected argument {flag:?}"))?;
+        let val = it.next().ok_or(format!("--{key} needs a value"))?;
+        opts.insert(key.to_string(), val.clone());
+    }
+    match mode.as_str() {
+        "server" => server(&opts),
+        "client" => client(&opts),
+        other => Err(format!("unknown mode {other:?}")),
+    }
+}
+
+fn server(opts: &std::collections::HashMap<String, String>) -> Result<ExitCode, String> {
+    if opts.get("engine").is_some_and(|e| e == "own") {
+        let bind: SocketAddr = opts
+            .get("bind")
+            .map(String::as_str)
+            .unwrap_or("0.0.0.0:4433")
+            .parse()
+            .map_err(|e| format!("bad --bind: {e}"))?;
+        quic_perf::own::run_server(
+            bind,
+            opts.get("verbose").is_some_and(|v| v != "0"),
+            opts.get("workers")
+                .and_then(|w| w.parse().ok())
+                .unwrap_or(1),
+        )?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let bind: SocketAddr = opts
+        .get("bind")
+        .map(String::as_str)
+        .unwrap_or("0.0.0.0:4433")
+        .parse()
+        .map_err(|e| format!("bad --bind: {e}"))?;
+    let identity = Identity::self_signed(&["localhost"]).map_err(|e| e.to_string())?;
+    let cfg = tls::server_config(identity, &[ALPN]).map_err(|e| e.to_string())?;
+    let mut ep = UdpEndpoint::bind(bind, Node::server(cfg).map_err(|e| format!("{e:?}"))?)
+        .map_err(|e| e.to_string())?;
+    eprintln!(
+        "listening on {}",
+        ep.local_addr().map_err(|e| e.to_string())?
+    );
+    let mut server = Server::new();
+    let verbose = opts.get("verbose").is_some_and(|v| v != "0");
+    let mut seen: std::collections::HashMap<_, bool> = std::collections::HashMap::new();
+    loop {
+        ep.poll().map_err(|e| e.to_string())?;
+        if verbose {
+            for h in ep.node.handles() {
+                let failed = ep
+                    .node
+                    .connection(h)
+                    .and_then(|c| c.error().map(|e| format!("{e:?}")));
+                match (seen.get(&h).copied(), failed) {
+                    (None, None) => {
+                        eprintln!("connection {h:?} accepted");
+                        seen.insert(h, false);
+                    }
+                    (None | Some(false), Some(err)) => {
+                        eprintln!(
+                            "connection {h:?} ended: {err} (served={} unsupported={} malformed={})",
+                            server.completed, server.unsupported, server.malformed
+                        );
+                        seen.insert(h, true);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if !server.step(&mut ep.node) {
+            sleep(Duration::from_micros(50));
+        }
+    }
+}
+
+fn client(opts: &std::collections::HashMap<String, String>) -> Result<ExitCode, String> {
+    let target = opts.get("target").ok_or("--target is required")?;
+    let remote = target
+        .to_socket_addrs()
+        .map_err(|e| format!("cannot resolve {target}: {e}"))?
+        .next()
+        .ok_or("no address")?;
+    let get = |k: &str, d: &str| opts.get(k).map(String::as_str).unwrap_or(d).to_string();
+    if let Some(n) = opts.get("idle") {
+        let n: usize = n.parse().map_err(|e| format!("--idle: {e}"))?;
+        let hold: f64 = get("hold", "5")
+            .parse()
+            .map_err(|e| format!("--hold: {e}"))?;
+        quic_perf::own::run_idle(
+            remote,
+            &get("name", "localhost"),
+            n,
+            get("idle-streams", "0")
+                .parse()
+                .map_err(|e| format!("--idle-streams: {e}"))?,
+            Duration::from_secs_f64(hold),
+        )?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let cfg = ClientConfig {
+        remote,
+        server_name: get("name", "localhost"),
+        streams: get("streams", "1")
+            .parse()
+            .map_err(|e| format!("--streams: {e}"))?,
+        up: parse_bytes(&get("up", "0"))?,
+        down: parse_bytes(&get("down", "0"))?,
+        count: opts
+            .get("count")
+            .map(|c| c.parse().map_err(|e| format!("--count: {e}")))
+            .transpose()?,
+        duration: opts
+            .get("duration")
+            .map(|d| {
+                d.parse::<f64>()
+                    .map(Duration::from_secs_f64)
+                    .map_err(|e| format!("--duration: {e}"))
+            })
+            .transpose()?,
+    };
+    if cfg.count.is_none() && cfg.duration.is_none() {
+        return Err("give --count or --duration".into());
+    }
+    if opts.get("engine").is_some_and(|e| e == "own") {
+        let r = quic_perf::own::run_client(cfg)?;
+        return Ok(print_report(&r));
+    }
+    let tls = tls::client_config(Trust::Insecure, &[ALPN]).map_err(|e| e.to_string())?;
+    let any: SocketAddr = if remote.is_ipv4() {
+        "0.0.0.0:0"
+    } else {
+        "[::]:0"
+    }
+    .parse()
+    .unwrap();
+    let mut ep = UdpEndpoint::bind(any, Node::client().map_err(|e| format!("{e:?}"))?)
+        .map_err(|e| e.to_string())?;
+    let mut client = Client::new(cfg, tls);
+
+    let hard_stop = Instant::now() + Duration::from_secs(600);
+    while !client.is_done() {
+        if Instant::now() > hard_stop {
+            return Err("gave up after 600s".into());
+        }
+        ep.poll().map_err(|e| e.to_string())?;
+        if !client.step(&mut ep.node) {
+            sleep(Duration::from_micros(50));
+        }
+    }
+    // Let the CONNECTION_CLOSE leave.
+    ep.poll().map_err(|e| e.to_string())?;
+
+    Ok(print_report(client.report()))
+}
+
+fn print_report(r: &quic_perf::Report) -> ExitCode {
+    println!(
+        "completed={} errors={} elapsed={:.3}s",
+        r.completed,
+        r.errors,
+        r.elapsed.as_secs_f64()
+    );
+    println!("bytes_up={} bytes_down={}", r.bytes_up, r.bytes_down);
+    println!(
+        "goodput={:.1} Mbps  requests={:.1}/s  connect={:.1} ms",
+        r.goodput_mbps(),
+        r.requests_per_sec(),
+        r.connect_time.as_secs_f64() * 1e3
+    );
+    for (label, p) in [("p50", 0.5), ("p95", 0.95), ("p99", 0.99)] {
+        if let Some(d) = r.percentile(p) {
+            println!("{label}={:.2} ms", d.as_secs_f64() * 1e3);
+        }
+    }
+    if let Some(why) = &r.failed {
+        eprintln!("FAILED: {why}");
+        return ExitCode::FAILURE;
+    }
+    if r.errors == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}

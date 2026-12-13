@@ -1,0 +1,49 @@
+[package]
+name = "quicst-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Not part of the main workspace: needs nightly and libFuzzer.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+quic-wire = { path = "../crates/quic-wire" }
+quic-crypto = { path = "../crates/quic-crypto" }
+quic-proto = { path = "../crates/quic-proto" }
+quic-harness = { path = "../crates/quic-harness" }
+rustls = { version = "0.23.47", default-features = false, features = ["std", "ring"] }
+
+[[bin]]
+name = "wire_frames"
+path = "fuzz_targets/wire_frames.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "wire_headers"
+path = "fuzz_targets/wire_headers.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "endpoint_datagram"
+path = "fuzz_targets/endpoint_datagram.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "initial_frames"
+path = "fuzz_targets/initial_frames.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "established"
+path = "fuzz_targets/established.rs"
+test = false
+doc = false

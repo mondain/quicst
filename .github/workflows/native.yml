@@ -1,0 +1,118 @@
+name: Native libraries
+# Builds the JNI library (libquicst_jni, loaded by the Java relay) and the C library
+# (libquic_capi, used by libmoq and moqxr) for each platform and uploads them as artifacts.
+# Nothing is committed: the relay or a release job downloads the artifacts. The layout matches
+# what the relay's NativeLibraryLoader looks for: native/<os>-<arch>/<library file>.
+# Each platform is built twice: the default (TLS on ring) and the post-quantum variant (cargo
+# feature post-quantum: aws-lc-rs, hybrid X25519MLKEM768), staged under native/<os>-<arch>-pq/.
+# Both have the same C ABI and JNI exports; qs_tls_provider() tells them apart.
+# Only Linux (x86_64 and arm64) builds by default, on push, pull request and manual runs. macOS and
+# Windows build on demand only: start the workflow by hand (Actions, "Run workflow") and set
+# "platforms" to linux, linux+macos, linux+windows or all, or to macos or windows alone.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: "Platforms to build: linux (default), macos, windows, or a plus-separated mix such as linux+macos or all"
+        type: string
+        default: linux
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.pick.outputs.matrix }}
+    steps:
+      - id: pick
+        env:
+          WANTED: ${{ github.event_name == 'workflow_dispatch' && inputs.platforms || 'linux' }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          # Linux builds run in Ubuntu 22.04 so the libraries need glibc 2.34 at most. macOS and
+          # Windows have only the portable UDP fallback and are not tried by hand yet: when asked
+          # for, a failure there is reported but does not fail the run.
+          wanted = os.environ["WANTED"].lower().replace(" ", "")
+          sel = {"linux", "macos", "windows"} if wanted == "all" else set(wanted.split("+"))
+          if not sel or not sel <= {"linux", "macos", "windows"}:
+              raise SystemExit(f"unknown platforms '{wanted}': use linux, macos, windows, a plus-separated mix, or all")
+          known = [
+              ("linux", dict(platform="linux-x86_64", os="ubuntu-24.04", container="ubuntu:22.04", experimental=False, jni="libquicst_jni.so", capi="libquic_capi.so")),
+              ("linux", dict(platform="linux-arm64", os="ubuntu-24.04-arm", container="ubuntu:22.04", experimental=False, jni="libquicst_jni.so", capi="libquic_capi.so")),
+              ("macos", dict(platform="macos-arm64", os="macos-14", container="", experimental=True, jni="libquicst_jni.dylib", capi="libquic_capi.dylib")),
+              ("windows", dict(platform="windows-x86_64", os="windows-2025", container="", experimental=True, jni="quicst_jni.dll", capi="quic_capi.dll")),
+          ]
+          include = [dict(e, variant=v) for v in ("classic", "pq") for fam, e in known if fam in sel]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write("matrix=" + json.dumps({"include": include}, separators=(",", ":")) + "\n")
+          PY
+  build:
+    needs: plan
+    name: ${{ matrix.platform }}${{ matrix.variant == 'pq' && '-pq' || '' }}
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Tools for the Linux container
+        if: matrix.container != ''
+        run: apt-get update -qq && apt-get install -y -qq curl build-essential cmake ca-certificates git binutils
+      - uses: actions/checkout@v5
+      - name: Rust toolchain
+        run: |
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Build
+        run: |
+          FEATURES=""
+          if [ "${{ matrix.variant }}" = pq ]; then FEATURES="--features post-quantum"; fi
+          cargo build --release --locked -p quic-capi -p quic-jni $FEATURES
+      - name: C API test (Linux)
+        # Runs the C echo test against the same variant, and checks which TLS provider it reports.
+        if: startsWith(matrix.platform, 'linux')
+        run: |
+          if [ "${{ matrix.variant }}" = pq ]; then export QUICST_FEATURES=post-quantum; fi
+          bash tools/capi-test.sh
+      - name: Stage
+        run: |
+          DIR="native/${{ matrix.platform }}${{ matrix.variant == 'pq' && '-pq' || '' }}"
+          mkdir -p "$DIR" include
+          cp "target/release/${{ matrix.jni }}" "target/release/${{ matrix.capi }}" "$DIR/"
+          cp crates/quic-capi/include/quicst.h include/
+          cp LICENSE THIRD-PARTY-LICENSES.txt native/
+      - name: Report glibc requirement
+        if: startsWith(matrix.platform, 'linux')
+        run: objdump -T "native/${{ matrix.platform }}${{ matrix.variant == 'pq' && '-pq' || '' }}/${{ matrix.jni }}" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1
+      - uses: actions/upload-artifact@v5
+        with:
+          name: quicst-native-${{ matrix.platform }}${{ matrix.variant == 'pq' && '-pq' || '' }}
+          path: |
+            native
+            include
+  bundle:
+    # One artifact with every platform that built, ready to copy into the relay's resources.
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: quicst-native-*
+          merge-multiple: true
+          path: bundle
+      - run: find bundle -type f | sort
+      - uses: actions/upload-artifact@v5
+        with:
+          name: quicst-native-all
+          path: bundle

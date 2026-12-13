@@ -1,0 +1,15 @@
+[workspace]
+resolver = "3"
+members = ["crates/quic-wire", "crates/quic-crypto", "crates/quic-recovery", "crates/quic-udp", "crates/quic-driver", "crates/quic-capi", "crates/quic-jni", "crates/quic-proto", "crates/quic-harness", "crates/quic-perf"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+rust-version = "1.91"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+[profile.bench]
+debug = true
