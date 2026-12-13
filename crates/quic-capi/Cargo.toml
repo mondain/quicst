@@ -11,6 +11,7 @@ publish = false
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
+quic-wt = { path = "../quic-wt" }
 quic-driver = { path = "../quic-driver" }
 quic-proto = { path = "../quic-proto" }
 quic-udp = { path = "../quic-udp" }
@@ -24,3 +25,4 @@ post-quantum = ["rustls/aws-lc-rs", "rustls/prefer-post-quantum"]
 
 [dev-dependencies]
 quic-harness = { path = "../quic-harness" }
+rustls = { version = "0.23.47", default-features = false, features = ["std", "ring"] }

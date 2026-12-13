@@ -4,6 +4,10 @@ quicst changelog
 Unreleased
 ----------
 
+Added
+  - WebTransport over HTTP/3 (drafts 02, 16 and 17) on the server side of the C API:
+    enable_webtransport, QS_EV_WT_REQUEST and qs_wt_draft/get/accept/reject.
+
 Fixed
   - A stream held back by the connection flow control window now resumes when the peer raises it.
     Before, it stalled until the application wrote to it again.

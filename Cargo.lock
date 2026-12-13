@@ -618,6 +618,7 @@ dependencies = [
  "quic-harness",
  "quic-proto",
  "quic-udp",
+ "quic-wt",
  "ring",
  "rustls",
 ]

@@ -188,3 +188,14 @@ fn closing_before_the_session_is_up_closes_the_connection() {
     s.close(c, now, 1, "never mind");
     assert!(net.until(|n| n.client.conn.is_closed()));
 }
+
+#[test]
+fn reject_takes_only_an_error_status() {
+    let mut net = Net::raw_client();
+    net.raw_control(Settings::client());
+    net.raw_connect("webtransport-h3");
+    assert!(net.until(|n| n.server.as_ref().unwrap().has(&WtEvent::Requested)));
+    let (s, c) = net.server().wt();
+    assert_eq!(s.reject(c, 200), Err(WtError::Protocol));
+    assert_eq!(s.reject(c, 404), Ok(()));
+}

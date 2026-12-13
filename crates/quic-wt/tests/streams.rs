@@ -313,3 +313,17 @@ fn wt_stream_signal_in_the_middle_of_a_stream_is_refused() {
             .any(|e| matches!(e, Event::Closed(r) if r.code == 0x105))
     }));
 }
+
+#[test]
+fn reset_at_counts_the_application_bytes_only() {
+    let mut net = Net::pair();
+    establish(&mut net);
+    let (s, c) = net.client.wt();
+    let id = s.open_stream(c, Dir::Uni).unwrap();
+    s.stream_write(c, id, b"hello world").unwrap();
+    assert_eq!(s.stream_reset_at(c, id, 9, 5), Ok(true));
+    assert!(net.until(|n| n.server.as_ref().unwrap().has(&WtEvent::StreamOpened(id))));
+    net.settle();
+    let (data, _) = net.server().read_all(id);
+    assert_eq!(data, b"hello");
+}

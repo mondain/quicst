@@ -334,6 +334,9 @@ impl Session {
     /// is out (on a later [`Session::drive`]).
     pub fn reject(&mut self, conn: &mut Connection, status: u16) -> Result<(), WtError> {
         let (id, _) = self.pending_request()?;
+        if !(300..600).contains(&status) {
+            return Err(WtError::Protocol);
+        }
         let mut b = Vec::new();
         Response {
             status,
@@ -456,6 +459,20 @@ impl Session {
             return Ok(());
         }
         conn.stream_reset(id, code)
+    }
+
+    /// Reset, but still deliver the first `reliable` application bytes written so far.
+    /// `Ok(false)` (nothing done) when the peer does not take reliable resets.
+    pub fn stream_reset_at(
+        &mut self,
+        conn: &mut Connection,
+        id: u64,
+        code: u32,
+        reliable: u64,
+    ) -> Result<bool, StreamError> {
+        let prefix = self.app(id)?.prefix;
+        let draft = self.draft.ok_or(StreamError::Unknown)?;
+        conn.stream_reset_at(id, app_to_h3(draft, code), prefix.saturating_add(reliable))
     }
 
     pub fn stream_stop_sending(

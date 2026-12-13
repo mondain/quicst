@@ -1047,6 +1047,7 @@ pub extern "system" fn Java_org_red5_server_net_quicst_QuicstServer_createServer
             report_drained: 0,
             send_many: 0,
             recv_many: 0,
+            enable_webtransport: 0,
         };
         unsafe { qs_config_default(&mut cfg) };
         cfg.preferred_addr = pref_c.as_ref().map_or(std::ptr::null(), |c| c.as_ptr());
@@ -1844,6 +1845,7 @@ pub extern "system" fn Java_org_red5_server_net_quicst_QuicstClient_connectNativ
             report_drained: 0,
             send_many: 0,
             recv_many: 0,
+            enable_webtransport: 0,
         };
         unsafe { qs_config_default(&mut cfg) };
         cfg.congestion_control = match std::env::var("QUICST_CONGESTION_CONTROL").as_deref() {
