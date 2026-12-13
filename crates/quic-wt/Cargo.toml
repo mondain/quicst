@@ -1,0 +1,12 @@
+[package]
+name = "quic-wt"
+version = "0.1.0"
+description = "WebTransport over HTTP/3 (drafts 02, 16, 17) on the quicst engine, sans-I/O."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+quic-wire = { path = "../quic-wire" }
+quic-proto = { path = "../quic-proto" }

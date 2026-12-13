@@ -702,6 +702,14 @@ name = "quic-wire"
 version = "0.1.0"
 
 [[package]]
+name = "quic-wt"
+version = "0.1.0"
+dependencies = [
+ "quic-proto",
+ "quic-wire",
+]
+
+[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"

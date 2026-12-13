@@ -1,0 +1,32 @@
+//! WebTransport over HTTP/3 (draft-ietf-webtrans-http3 -02, -16, -17) on a QUIC connection.
+#![forbid(unsafe_code)]
+
+mod capsule;
+pub mod code;
+mod settings;
+mod wire;
+
+pub use capsule::Capsule;
+pub use code::{app_to_h3, h3_to_app};
+pub use settings::Settings;
+
+/// The WebTransport draft a session speaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Draft {
+    D02 = 2,
+    D16 = 16,
+    D17 = 17,
+}
+
+/// A violation by the peer: the HTTP/3 error code to close or reset with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct H3Error {
+    pub code: u64,
+    pub reason: &'static str,
+}
+
+impl H3Error {
+    pub(crate) const fn new(code: u64, reason: &'static str) -> Self {
+        Self { code, reason }
+    }
+}
