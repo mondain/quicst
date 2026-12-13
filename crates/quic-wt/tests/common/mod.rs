@@ -3,7 +3,7 @@
 
 use quic_harness::certs::Identity;
 use quic_proto::{Config, Connection, Dir, Event, Instant};
-use quic_wt::{ConnectRequest, Request, Session, Settings, WtEvent};
+use quic_wt::{ConnectRequest, Request, Session, Settings, WtError, WtEvent};
 use rustls::RootCertStore;
 use rustls::crypto::ring::default_provider;
 use rustls::pki_types::ServerName;
@@ -272,8 +272,7 @@ impl Net {
 
     /// The hand-driven client sends a CONNECT with `:protocol = protocol`.
     pub fn raw_connect(&mut self, protocol: &str) -> u64 {
-        let id = self.raw_stream(Dir::Bi, &connect_bytes(protocol));
-        id
+        self.raw_stream(Dir::Bi, &connect_bytes(protocol))
     }
 }
 
@@ -312,4 +311,38 @@ pub fn establish(net: &mut Net) {
     let (session, conn) = (s.session.as_mut().unwrap(), &mut s.conn);
     session.accept(conn, Some("moqt-18")).unwrap();
     assert!(net.until(|n| n.client.has(&WtEvent::Established)));
+}
+
+impl Peer {
+    pub fn wt(&mut self) -> (&mut Session, &mut Connection) {
+        (self.session.as_mut().expect("a session"), &mut self.conn)
+    }
+
+    /// Everything readable on a session stream now, and how it ended.
+    pub fn read_all(&mut self, id: u64) -> (Vec<u8>, Result<bool, WtError>) {
+        let (s, c) = self.wt();
+        let mut got = Vec::new();
+        let mut buf = [0u8; 700];
+        loop {
+            match s.stream_read(c, id, &mut buf) {
+                Ok((n, fin)) => {
+                    got.extend_from_slice(&buf[..n]);
+                    if fin || n == 0 {
+                        return (got, Ok(fin));
+                    }
+                }
+                Err(e) => return (got, Err(WtError::Stream(e))),
+            }
+        }
+    }
+
+    pub fn opened(&self) -> Vec<u64> {
+        self.events
+            .iter()
+            .filter_map(|e| match e {
+                WtEvent::StreamOpened(id) => Some(*id),
+                _ => None,
+            })
+            .collect()
+    }
 }

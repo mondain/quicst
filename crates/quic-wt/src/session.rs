@@ -3,18 +3,20 @@
 //! The session is fed the connection's events and is then asked for its own. Call
 //! [`Session::drive`] after each batch of events and whenever [`Session::poll_timeout`] passes.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
-use quic_proto::{Connection, Dir, Event, Instant, StreamError};
+use quic_proto::{Connection, Dir, Event, Instant, SharedBytes, StreamError};
+use quic_wire::VarInt;
 
 use crate::code::*;
-use crate::wire::get_varint;
+use crate::wire::{get_varint, put_varint};
 use crate::{Draft, H3Error, Request, Response, Settings};
 
 const STREAM_CONTROL: u64 = 0x00;
 const STREAM_QPACK_ENCODER: u64 = 0x02;
 const STREAM_QPACK_DECODER: u64 = 0x03;
+const STREAM_WT_UNI: u64 = 0x54;
 const FRAME_WT_BIDI: u64 = 0x41;
 const FRAME_DATA: u64 = 0x00;
 const FRAME_HEADERS: u64 = 0x01;
@@ -24,6 +26,14 @@ const FRAME_PUSH_PROMISE: u64 = 0x05;
 const H3_STREAM_CREATION_ERROR: u64 = 0x103;
 /// Largest SETTINGS or HEADERS payload we buffer.
 const MAX_FRAME: u64 = 16 * 1024;
+const H3_DATAGRAM_ERROR: u64 = 0x33;
+/// What we keep for a session the application has not accepted yet.
+const MAX_HELD_STREAMS: usize = 16;
+const MAX_HELD_DATAGRAMS: usize = 32;
+const MAX_HELD_DATAGRAM_BYTES: usize = 64 * 1024;
+/// Datagrams waiting for the application.
+const MAX_DATAGRAMS: usize = 1024;
+const MAX_DATAGRAM_BYTES: usize = 1 << 20;
 
 /// What a client asks for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -91,6 +101,10 @@ enum Kind {
     Connect,
     /// Not for us: read and discard.
     Ignored,
+    /// A stream of the session, the application's.
+    App,
+    /// A stream of a session the application has not accepted yet: left unread.
+    Held,
 }
 
 #[derive(Debug)]
@@ -100,6 +114,8 @@ struct Rec {
     buf: Vec<u8>,
     /// Bytes of a frame we skip that have not arrived.
     skip: u64,
+    /// Bytes of our WebTransport prefix, on a stream we opened.
+    prefix: u64,
 }
 
 impl Rec {
@@ -108,15 +124,33 @@ impl Rec {
             kind,
             buf: Vec::new(),
             skip: 0,
+            prefix: 0,
         }
     }
 }
 
-/// Our own bytes on a stream that flow control has not taken yet.
+/// A bounded queue of datagram payloads; what does not fit is dropped.
 #[derive(Debug, Default)]
-struct Outgoing {
-    buf: Vec<u8>,
-    fin: bool,
+struct Datagrams {
+    queue: VecDeque<Vec<u8>>,
+    bytes: usize,
+}
+
+impl Datagrams {
+    fn push(&mut self, d: Vec<u8>, max: usize, max_bytes: usize) -> bool {
+        if self.queue.len() >= max || self.bytes + d.len() > max_bytes {
+            return false;
+        }
+        self.bytes += d.len();
+        self.queue.push_back(d);
+        true
+    }
+
+    fn pop(&mut self) -> Option<Vec<u8>> {
+        let d = self.queue.pop_front()?;
+        self.bytes -= d.len();
+        Some(d)
+    }
 }
 
 pub struct Session {
@@ -136,7 +170,13 @@ pub struct Session {
     draft: Option<Draft>,
     protocol: Option<String>,
     streams: HashMap<u64, Rec>,
-    out: BTreeMap<u64, Outgoing>,
+    /// Streams the engine reports closed, forgotten on the next [`Session::drive`]: it
+    /// reports "closed" before the reset that closed a stream.
+    closed: Vec<u64>,
+    /// Peer streams whose FIN came with the prefix: the engine has forgotten them.
+    ended: HashSet<u64>,
+    datagrams: Datagrams,
+    held_datagrams: Datagrams,
     events: VecDeque<WtEvent>,
     /// The session is over and the connection is to be closed once our last bytes are out.
     linger: bool,
@@ -168,7 +208,10 @@ impl Session {
             draft: None,
             protocol: None,
             streams: HashMap::new(),
-            out: BTreeMap::new(),
+            closed: Vec::new(),
+            ended: HashSet::new(),
+            datagrams: Datagrams::default(),
+            held_datagrams: Datagrams::default(),
             events: VecDeque::new(),
             linger: false,
             close_at: None,
@@ -208,9 +251,8 @@ impl Session {
         let mut b = Vec::new();
         response.encode(&mut b);
         self.protocol = response.protocol;
-        self.phase = Phase::Established;
-        self.send(conn, id, &b, false);
-        self.events.push_back(WtEvent::Established);
+        send(conn, id, &b, false);
+        self.established();
         Ok(())
     }
 
@@ -227,8 +269,12 @@ impl Session {
         .encode(&mut b);
         self.phase = Phase::Closed;
         self.linger = true;
-        self.send(conn, id, &b, true);
+        send(conn, id, &b, true);
         let _ = conn.stream_stop_sending(id, H3_NO_ERROR);
+        for id in self.held() {
+            self.refuse(conn, id, WT_SESSION_GONE);
+        }
+        self.held_datagrams = Datagrams::default();
         Ok(())
     }
 
@@ -237,6 +283,147 @@ impl Session {
             (true, Phase::Requested, Some(id), Some(r)) => Ok((id, r)),
             _ => Err(WtError::State),
         }
+    }
+
+    // ---- the application's streams and datagrams ----------------------------------------------
+
+    /// Open a stream of the session; `None` before it is established or without stream credit.
+    pub fn open_stream(&mut self, conn: &mut Connection, dir: Dir) -> Option<u64> {
+        if self.phase != Phase::Established {
+            return None;
+        }
+        let session = self.session_id?;
+        let id = conn.open_stream(dir)?;
+        let mut prefix = Vec::with_capacity(16);
+        let signal = if dir == Dir::Bi {
+            FRAME_WT_BIDI
+        } else {
+            STREAM_WT_UNI
+        };
+        put_varint(&mut prefix, signal);
+        put_varint(&mut prefix, session);
+        send(conn, id, &prefix, false);
+        let mut rec = Rec::new(Kind::App);
+        rec.prefix = prefix.len() as u64;
+        self.streams.insert(id, rec);
+        Some(id)
+    }
+
+    fn app(&self, id: u64) -> Result<&Rec, StreamError> {
+        self.streams
+            .get(&id)
+            .filter(|r| r.kind == Kind::App)
+            .ok_or(StreamError::Unknown)
+    }
+
+    pub fn stream_read(
+        &mut self,
+        conn: &mut Connection,
+        id: u64,
+        out: &mut [u8],
+    ) -> Result<(usize, bool), StreamError> {
+        if self.ended.remove(&id) {
+            return Ok((0, true));
+        }
+        self.app(id)?;
+        conn.stream_read(id, out)
+    }
+
+    pub fn stream_write(
+        &mut self,
+        conn: &mut Connection,
+        id: u64,
+        data: &[u8],
+    ) -> Result<usize, StreamError> {
+        self.app(id)?;
+        conn.stream_write(id, data)
+    }
+
+    pub fn stream_write_shared(
+        &mut self,
+        conn: &mut Connection,
+        id: u64,
+        buf: &SharedBytes,
+        start: usize,
+        end: usize,
+    ) -> Result<usize, StreamError> {
+        self.app(id)?;
+        conn.stream_write_shared(id, buf, start, end)
+    }
+
+    pub fn stream_set_priority(
+        &mut self,
+        conn: &mut Connection,
+        id: u64,
+        key: u32,
+    ) -> Result<(), StreamError> {
+        self.app(id)?;
+        conn.stream_set_priority(id, key)
+    }
+
+    pub fn stream_finish(&mut self, conn: &mut Connection, id: u64) -> Result<(), StreamError> {
+        self.app(id)?;
+        conn.stream_finish(id)
+    }
+
+    /// Reset with an application error code. With drafts 16 and 17 our prefix is still
+    /// delivered, so the peer can tell which session the stream belonged to.
+    pub fn stream_reset(
+        &mut self,
+        conn: &mut Connection,
+        id: u64,
+        code: u32,
+    ) -> Result<(), StreamError> {
+        let prefix = self.app(id)?.prefix;
+        let draft = self.draft.ok_or(StreamError::Unknown)?;
+        let code = app_to_h3(draft, code);
+        if draft != Draft::D02 && prefix > 0 && conn.stream_reset_at(id, code, prefix)? {
+            return Ok(());
+        }
+        conn.stream_reset(id, code)
+    }
+
+    pub fn stream_stop_sending(
+        &mut self,
+        conn: &mut Connection,
+        id: u64,
+        code: u32,
+    ) -> Result<(), StreamError> {
+        self.app(id)?;
+        let draft = self.draft.ok_or(StreamError::Unknown)?;
+        conn.stream_stop_sending(id, app_to_h3(draft, code))
+    }
+
+    /// Stream records held, the session's own included.
+    pub fn tracked_streams(&self) -> usize {
+        self.streams.len()
+    }
+
+    /// Send an unreliable datagram; false if it cannot be sent now.
+    pub fn send_datagram(&mut self, conn: &mut Connection, data: &[u8]) -> bool {
+        let (Phase::Established, Some(session)) = (self.phase, self.session_id) else {
+            return false;
+        };
+        if self
+            .max_datagram_payload(conn)
+            .is_none_or(|max| data.len() > max)
+        {
+            return false;
+        }
+        let mut d = Vec::with_capacity(data.len() + 8);
+        put_varint(&mut d, session / 4);
+        d.extend_from_slice(data);
+        conn.send_datagram(d)
+    }
+
+    pub fn recv_datagram(&mut self) -> Option<Vec<u8>> {
+        self.datagrams.pop()
+    }
+
+    /// The largest payload [`Session::send_datagram`] takes now.
+    pub fn max_datagram_payload(&self, conn: &Connection) -> Option<usize> {
+        let id_len = VarInt::new(self.session_id? / 4)?.size();
+        conn.max_datagram_payload()?.checked_sub(id_len)
     }
 
     pub fn on_event(&mut self, conn: &mut Connection, now: Instant, ev: Event) {
@@ -251,26 +438,18 @@ impl Session {
                 Ok(())
             }
             Event::StreamReadable(id) => self.read(conn, now, id),
-            Event::StreamReset(id, _) => self.on_reset(id),
-            Event::StreamStopped(id, _) => {
-                if Some(id) == self.control_out {
-                    Err(H3Error::new(
-                        H3_CLOSED_CRITICAL_STREAM,
-                        "control stream stopped",
-                    ))
-                } else {
-                    self.out.remove(&id);
-                    Ok(())
-                }
-            }
+            Event::StreamReset(id, code) => self.on_reset(id, code),
+            Event::StreamStopped(id, code) => self.on_stopped(id, code),
             Event::StreamClosed(id) => {
-                self.streams.remove(&id);
-                self.out.remove(&id);
+                self.closed.push(id);
                 Ok(())
             }
             Event::StreamCommitted(id) => {
                 if self.linger && Some(id) == self.session_id {
                     self.close_at = Some(now);
+                }
+                if self.is_app(id) {
+                    self.events.push_back(WtEvent::StreamCommitted(id));
                 }
                 Ok(())
             }
@@ -282,24 +461,35 @@ impl Session {
                 self.close_at = None;
                 Ok(())
             }
-            Event::StreamDrained(_) | Event::DatagramReceived => Ok(()),
+            Event::StreamDrained(id) => {
+                if self.is_app(id) {
+                    self.events.push_back(WtEvent::StreamDrained(id));
+                }
+                Ok(())
+            }
+            Event::DatagramReceived => self.on_datagrams(conn),
         };
         if let Err(e) = result {
             self.fail(conn, now, e);
         }
     }
 
-    /// Flush what flow control held back and act on deadlines.
+    /// Open what is waiting for stream credit and act on deadlines.
     pub fn drive(&mut self, conn: &mut Connection, now: Instant) {
         if self.connected {
             self.start(conn);
         }
+        for id in std::mem::take(&mut self.closed) {
+            if self
+                .streams
+                .remove(&id)
+                .is_some_and(|r| r.kind == Kind::App)
+            {
+                self.events.push_back(WtEvent::StreamClosed(id));
+            }
+        }
         if let Err(e) = self.client_connect(conn) {
             self.fail(conn, now, e);
-        }
-        let ids: Vec<u64> = self.out.keys().copied().collect();
-        for id in ids {
-            self.flush(conn, id);
         }
         if self.linger {
             let wait = (conn.rtt() * 3).max(Duration::from_secs(1));
@@ -335,34 +525,8 @@ impl Session {
             if control {
                 self.control_out = Some(id);
             }
-            self.send(conn, id, &bytes, false);
+            send(conn, id, &bytes, false);
         }
-    }
-
-    fn send(&mut self, conn: &mut Connection, id: u64, bytes: &[u8], fin: bool) {
-        let o = self.out.entry(id).or_default();
-        o.buf.extend_from_slice(bytes);
-        o.fin |= fin;
-        self.flush(conn, id);
-    }
-
-    /// Hand the engine what it will take; true once nothing of ours is pending on the stream.
-    fn flush(&mut self, conn: &mut Connection, id: u64) -> bool {
-        let Some(o) = self.out.get_mut(&id) else {
-            return true;
-        };
-        // An error means the stream is gone; drop what was pending on it.
-        if let Ok(n) = conn.stream_write(id, &o.buf) {
-            o.buf.drain(..n);
-            if !o.buf.is_empty() {
-                return false;
-            }
-            if o.fin {
-                let _ = conn.stream_finish(id);
-            }
-        }
-        self.out.remove(&id);
-        true
     }
 
     fn over(&mut self, code: u32, reason: String, app: bool, remote: bool) {
@@ -385,17 +549,47 @@ impl Session {
         conn.close(now, e.code, e.reason);
     }
 
-    fn on_reset(&mut self, id: u64) -> Result<(), H3Error> {
+    fn is_app(&self, id: u64) -> bool {
+        self.streams.get(&id).is_some_and(|r| r.kind == Kind::App)
+    }
+
+    /// The application's error code in an HTTP/3 one; 0 if it carries none.
+    fn app_code(&self, code: u64) -> u32 {
+        self.draft.and_then(|d| h3_to_app(d, code)).unwrap_or(0)
+    }
+
+    fn on_reset(&mut self, id: u64, code: u64) -> Result<(), H3Error> {
         match self.streams.get(&id).map(|r| r.kind) {
-            Some(Kind::Control | Kind::QpackEncoder | Kind::QpackDecoder) => Err(H3Error::new(
-                H3_CLOSED_CRITICAL_STREAM,
-                "critical stream reset",
-            )),
+            Some(Kind::Control | Kind::QpackEncoder | Kind::QpackDecoder) => {
+                return Err(H3Error::new(
+                    H3_CLOSED_CRITICAL_STREAM,
+                    "critical stream reset",
+                ));
+            }
+            Some(Kind::App) => {
+                let code = self.app_code(code);
+                self.events.push_back(WtEvent::StreamReset(id, code));
+            }
+            // The application never saw it: forget it.
             _ => {
                 self.streams.remove(&id);
-                Ok(())
             }
         }
+        Ok(())
+    }
+
+    fn on_stopped(&mut self, id: u64, code: u64) -> Result<(), H3Error> {
+        if Some(id) == self.control_out {
+            return Err(H3Error::new(
+                H3_CLOSED_CRITICAL_STREAM,
+                "control stream stopped",
+            ));
+        }
+        if self.is_app(id) {
+            let code = self.app_code(code);
+            self.events.push_back(WtEvent::StreamStopped(id, code));
+        }
+        Ok(())
     }
 
     fn read(&mut self, conn: &mut Connection, now: Instant, id: u64) -> Result<(), H3Error> {
@@ -414,6 +608,14 @@ impl Session {
             if !self.type_stream(conn, id)? {
                 return Ok(());
             }
+        }
+        match self.streams.get(&id).map(|r| r.kind) {
+            Some(Kind::App) => {
+                self.events.push_back(WtEvent::StreamReadable(id));
+                return Ok(());
+            }
+            Some(Kind::Held) => return Ok(()),
+            _ => {}
         }
         let mut chunk = [0u8; 2048];
         loop {
@@ -454,9 +656,19 @@ impl Session {
         let Some(rec) = self.streams.get_mut(&id) else {
             return Ok(false);
         };
-        let Some(kind) = read_varint(conn, id, &mut rec.buf, 0) else {
+        let mut fin = false;
+        let Some((kind, len)) = read_varint(conn, id, &mut rec.buf, 0, &mut fin) else {
             return Ok(false);
         };
+        let signal = if bidi { FRAME_WT_BIDI } else { STREAM_WT_UNI };
+        if kind == signal {
+            let Some((session, _)) = read_varint(conn, id, &mut rec.buf, len, &mut fin) else {
+                return Ok(false);
+            };
+            rec.buf = Vec::new();
+            self.associate(conn, id, session, fin)?;
+            return Ok(true);
+        }
         if bidi {
             if !self.server {
                 return Err(H3Error::new(
@@ -466,9 +678,9 @@ impl Session {
             }
             // The bytes read begin the first frame; keep them.
             rec.kind = Kind::Request;
-            let _ = kind;
             return Ok(true);
         }
+        rec.buf.clear();
         rec.kind = match kind {
             STREAM_CONTROL => {
                 if has_control {
@@ -486,10 +698,110 @@ impl Session {
                 Kind::Ignored
             }
         };
-        if let Some(rec) = self.streams.get_mut(&id) {
-            rec.buf.clear();
-        }
         Ok(true)
+    }
+
+    /// A peer stream says it belongs to session `session`.
+    fn associate(
+        &mut self,
+        conn: &mut Connection,
+        id: u64,
+        session: u64,
+        fin: bool,
+    ) -> Result<(), H3Error> {
+        // A session id is a client-initiated bidirectional stream id.
+        if !session.is_multiple_of(4) {
+            return Err(H3Error::new(H3_ID_ERROR, "not a session id"));
+        }
+        if self.phase == Phase::Closed || self.session_id.is_some_and(|ours| ours != session) {
+            self.refuse(conn, id, WT_SESSION_GONE);
+            return Ok(());
+        }
+        let established = self.phase == Phase::Established;
+        if !established && self.held().len() >= MAX_HELD_STREAMS {
+            self.refuse(conn, id, WT_BUFFERED_STREAM_REJECTED);
+            return Ok(());
+        }
+        if fin {
+            self.ended.insert(id);
+        }
+        if let Some(r) = self.streams.get_mut(&id) {
+            r.kind = if established { Kind::App } else { Kind::Held };
+        }
+        if established {
+            self.opened(id);
+        }
+        Ok(())
+    }
+
+    fn opened(&mut self, id: u64) {
+        self.events.push_back(WtEvent::StreamOpened(id));
+        // There may be bytes already, for which the engine will not report again.
+        self.events.push_back(WtEvent::StreamReadable(id));
+    }
+
+    fn held(&self) -> Vec<u64> {
+        let mut ids: Vec<u64> = self
+            .streams
+            .iter()
+            .filter(|(_, r)| r.kind == Kind::Held)
+            .map(|(id, _)| *id)
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    fn refuse(&mut self, conn: &mut Connection, id: u64, code: u64) {
+        let _ = conn.stream_stop_sending(id, code);
+        if id & 2 == 0 {
+            let _ = conn.stream_reset(id, code);
+        }
+        if let Some(r) = self.streams.get_mut(&id) {
+            r.kind = Kind::Ignored;
+        }
+    }
+
+    /// The session is up: hand over what was held for it.
+    fn established(&mut self) {
+        self.phase = Phase::Established;
+        self.events.push_back(WtEvent::Established);
+        for id in self.held() {
+            if let Some(r) = self.streams.get_mut(&id) {
+                r.kind = Kind::App;
+            }
+            self.opened(id);
+        }
+        while let Some(d) = self.held_datagrams.pop() {
+            self.datagrams.push(d, MAX_DATAGRAMS, MAX_DATAGRAM_BYTES);
+            self.events.push_back(WtEvent::DatagramReceived);
+        }
+    }
+
+    fn on_datagrams(&mut self, conn: &mut Connection) -> Result<(), H3Error> {
+        while let Some(mut d) = conn.recv_datagram() {
+            let Some((quarter, n)) = get_varint(&d) else {
+                return Err(H3Error::new(
+                    H3_DATAGRAM_ERROR,
+                    "datagram without a stream id",
+                ));
+            };
+            let Some(session) = quarter.checked_mul(4) else {
+                return Err(H3Error::new(H3_DATAGRAM_ERROR, "stream id out of range"));
+            };
+            if self.phase == Phase::Closed || self.session_id.is_some_and(|ours| ours != session) {
+                continue;
+            }
+            d.drain(..n);
+            if self.phase == Phase::Established {
+                if self.datagrams.push(d, MAX_DATAGRAMS, MAX_DATAGRAM_BYTES) {
+                    self.events.push_back(WtEvent::DatagramReceived);
+                }
+            } else {
+                self.held_datagrams
+                    .push(d, MAX_HELD_DATAGRAMS, MAX_HELD_DATAGRAM_BYTES);
+            }
+        }
+        Ok(())
     }
 
     /// Consume what can be consumed of a stream's buffered bytes.
@@ -637,7 +949,7 @@ impl Session {
         request.encode(&mut b);
         self.session_id = Some(id);
         self.phase = Phase::Requested;
-        self.send(conn, id, &b, false);
+        send(conn, id, &b, false);
         Ok(())
     }
 
@@ -720,26 +1032,45 @@ impl Session {
             ));
         }
         self.protocol = response.protocol;
-        self.phase = Phase::Established;
-        self.events.push_back(WtEvent::Established);
+        self.established();
         Ok(())
     }
 }
 
+/// Queue bytes of our own on a stream we have just been given; the engine buffers megabytes,
+/// so they are taken whole.
+fn send(conn: &mut Connection, id: u64, bytes: &[u8], fin: bool) {
+    // An error means the stream is already gone.
+    let _ = conn.stream_write(id, bytes);
+    if fin {
+        let _ = conn.stream_finish(id);
+    }
+}
+
 /// Read, and keep in `buf`, the varint that starts at `buf[at]`: only its own bytes are taken
-/// from the stream. `None` until it is all there.
-fn read_varint(conn: &mut Connection, id: u64, buf: &mut Vec<u8>, at: usize) -> Option<u64> {
+/// from the stream. Returns it and the offset after it, or `None` until it is all there.
+/// `fin` is set if the stream ended with the bytes read.
+fn read_varint(
+    conn: &mut Connection,
+    id: u64,
+    buf: &mut Vec<u8>,
+    at: usize,
+    fin: &mut bool,
+) -> Option<(u64, usize)> {
     loop {
         let need = match buf.get(at) {
             Some(b) => at + (1 << (b >> 6)),
             None => at + 1,
         };
         if buf.len() >= need {
-            return get_varint(&buf[at..]).map(|(v, _)| v);
+            return get_varint(&buf[at..]).map(|(v, n)| (v, at + n));
         }
         let mut byte = [0u8; 8];
         match conn.stream_read(id, &mut byte[..need - buf.len()]) {
-            Ok((n, _)) if n > 0 => buf.extend_from_slice(&byte[..n]),
+            Ok((n, end)) if n > 0 => {
+                buf.extend_from_slice(&byte[..n]);
+                *fin |= end;
+            }
             _ => return None,
         }
     }
