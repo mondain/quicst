@@ -18,7 +18,7 @@ Claims are source-verified or covered by a named test; "not audited" means we di
 | Stream priority | Per-stream key (lower first), round robin within a key | Send groups, deficit round robin | Urgency + incremental | `qs_stream_set_priority`; moq5 bridge schedules by it |
 | DATAGRAM (RFC 9221) | Yes | Yes | Yes | |
 | Per-stream reports | Drained (send queue empty, opt-in), committed (all bytes and FIN acked), closed; `send_flushed` | not audited | not audited | `quic-proto/tests/stream_events.rs` |
-| Reliable stream reset | Yes, draft-ietf-quic-reliable-stream-reset (`RESET_STREAM_AT`), plain reset when the peer lacks it | not audited | not audited | `tests/reliable_reset.rs`, C test `reset_at.c`. Untested against another stack: none in this tree speaks the draft |
+| Reliable stream reset | Yes, draft-ietf-quic-reliable-stream-reset (`RESET_STREAM_AT`, both the 0x1d and draft-07 parameters), plain reset when the peer lacks it | not audited | not audited | `tests/reliable_reset.rs`, C test `reset_at.c`. Untested against another stack: none in this tree speaks the draft |
 | UDP GSO / GRO | Yes (`quic-udp`, up to 54 datagrams per syscall) | Yes | Yes | About 3x on loopback (BENCHMARKS) |
 | `sendmmsg` / `recvmmsg` | `sendmmsg` implemented, opt-in (`Driver::set_send_many`, `QUIC_SENDMMSG=1`, C `qs_config.send_many`); `recvmmsg` implemented, opt-in (`Driver::set_recv_many`, `QUIC_RECVMMSG=1`, C `qs_config.recv_many`); `recvmsg` with GRO by default | `recvmmsg` | both | Loopback: `sendmmsg` fan-out about 8% less time per datagram, `recvmmsg` fan-in about 21% on the receive side; both off by default until measured on a NIC (ADR-0002) |
 | io_uring driver | No | Yes (`moq-uring`) | No | |
