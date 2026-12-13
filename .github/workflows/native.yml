@@ -90,7 +90,7 @@ jobs:
           mkdir -p "$DIR" include
           cp "target/release/${{ matrix.jni }}" "target/release/${{ matrix.capi }}" "$DIR/"
           cp crates/quic-capi/include/quicst.h include/
-          cp LICENSE THIRD-PARTY-LICENSES.txt native/
+          cp LICENSE NOTICE THIRD-PARTY-LICENSES.txt native/
       - name: Report glibc requirement
         if: startsWith(matrix.platform, 'linux')
         run: objdump -T "native/${{ matrix.platform }}${{ matrix.variant == 'pq' && '-pq' || '' }}/${{ matrix.jni }}" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1

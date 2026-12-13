@@ -20,7 +20,8 @@ Each ported file also carries an `SPDX-License-Identifier` line and the upstream
 
 | File in this repo | Upstream project | Upstream path and commit | What was ported | Licence |
 |---|---|---|---|---|
-| (none yet) | | | | |
+| `crates/quic-wt/src/huffman.rs` | web-transport-proto (from h3) | `rs/web-transport-proto/src/huffman.rs` at 8c43c01 (0.7.0) | Huffman decoder | MIT |
+| `crates/quic-wt/src/static_table.rs` | web-transport-proto (from h3) | `rs/web-transport-proto/src/qpack.rs` at 8c43c01 (0.7.0) | QPACK static table | MIT |
 
 ## Dependencies (not ports)
 
