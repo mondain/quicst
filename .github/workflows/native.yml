@@ -94,7 +94,7 @@ jobs:
       - name: Report glibc requirement
         if: startsWith(matrix.platform, 'linux')
         run: objdump -T "native/${{ matrix.platform }}${{ matrix.variant == 'pq' && '-pq' || '' }}/${{ matrix.jni }}" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: quicst-native-${{ matrix.platform }}${{ matrix.variant == 'pq' && '-pq' || '' }}
           path: |
@@ -106,13 +106,13 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v7
         with:
           pattern: quicst-native-*
           merge-multiple: true
           path: bundle
       - run: find bundle -type f | sort
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: quicst-native-all
           path: bundle

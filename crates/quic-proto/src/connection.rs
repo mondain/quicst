@@ -1190,11 +1190,10 @@ impl Connection {
                     return;
                 }
                 PacketType::VersionNegotiation => {
-                    let versions: Vec<u32> = h
-                        .trailer
-                        .chunks_exact(4)
-                        .map(|c| u32::from_be_bytes([c[0], c[1], c[2], c[3]]))
-                        .collect();
+                    // A trailing partial version is ignored.
+                    let (versions, _) = h.trailer.as_chunks::<4>();
+                    let versions: Vec<u32> =
+                        versions.iter().map(|v| u32::from_be_bytes(*v)).collect();
                     self.on_version_negotiation(now, &versions);
                     return;
                 }
