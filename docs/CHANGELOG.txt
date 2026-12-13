@@ -1,8 +1,8 @@
 quicst changelog
 ================
 
-Unreleased
-----------
+0.2.0 (2026-12-13)
+------------------
 
 Added
   - WebTransport over HTTP/3 (drafts 02, 16 and 17) on the server side of the C API:

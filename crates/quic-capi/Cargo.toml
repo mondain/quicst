@@ -1,6 +1,6 @@
 [package]
 name = "quic-capi"
-version = "0.1.0"
+version = "0.2.0"
 description = "C API for the quicst QUIC engine: polling, no callbacks, with an optional built-in UDP driver"
 edition.workspace = true
 license.workspace = true

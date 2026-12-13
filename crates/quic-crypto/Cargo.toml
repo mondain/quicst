@@ -1,6 +1,6 @@
 [package]
 name = "quic-crypto"
-version = "0.1.0"
+version = "0.2.0"
 description = "QUIC packet protection (RFC 9001): initial secrets, AEAD, header protection, key update, retry integrity."
 edition.workspace = true
 license.workspace = true

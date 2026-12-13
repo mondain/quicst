@@ -480,3 +480,14 @@ Read the 20 Mbit/s row as noise: single runs ranged from 2.9 to 5.2 for shared. 
 
 The relay sends the publisher one catalog FETCH per subscriber, and a libmoq publisher holds 16 at once. It refused the rest as `EXCESSIVE_LOAD`, which the relay passed on, so with 32 or 64 simultaneous joins quicst served 26. The relay now asks again after a short pause (up to 5 s): 32, 64, 80 and 96 are all served. A second failure closed the publisher's session at about 128. libmoq tracks 128 streams per connection, and the relay never sent a FIN on the request streams it opened, so no finished FETCH was released: the publisher died after about 125 subscribers in total, however slowly they joined. The relay now finishes its half when the publisher finishes, and the quicst adapter holds or refuses a request that finds no room (`HOLD_BIDI_INPUT`) instead of failing the session. 160 simultaneous joins (drafts 18 and 22), 256 (draft 22) and 160 spaced joins are served; 160 also behind the picoquic relay. libmoq's msquic adapter does not declare that capability, so it was not covered here.
 
+
+## Relay fan-out over WebTransport (2026-12-13)
+
+`tools/relay-fanout.sh` with `ONLY="shared wt"`: 160 libmoq subscribers, MoQT draft 22, a 20 Mbit/s publisher (3.46 Gbit/s delivered), relay on 2 pinned cores, clients on 6 others, loopback, shared forwarding on. "wt" has the publisher and every subscriber on WebTransport (draft-17, both ends quicst); "shared" is raw QUIC. Relay CPU seconds per GB delivered, 20 s windows, the two alternating; all 160 subscribers received in every run.
+
+| | run 1 | run 2 | run 3 | median |
+|---|---|---|---|---|
+| raw QUIC | 1.257 | 1.264 | 1.246 | 1.257 |
+| WebTransport | 1.301 | 1.250 | 1.254 | 1.254 |
+
+No measurable difference: WebTransport adds a few bytes at the start of each stream and nothing to the payload. Draft-02 (browsers) was not measured, nor were datagrams.
