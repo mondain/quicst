@@ -1,6 +1,7 @@
 # Replace ring with aws-lc-rs
 
-Status: awaiting approval (2026-12-14)
+Status: approved and built (2026-12-14). Later the same day the user had secp384r1 removed from the
+default build and CPU jitter entropy turned off; see docs/CHANGELOG.txt.
 
 ## Intent
 

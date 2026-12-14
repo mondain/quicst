@@ -5,8 +5,11 @@ Unreleased
 ----------
 
 Changed
-  - aws-lc-rs replaces ring for all cryptography, so there is one crypto library. The default build
-    still offers only X25519, secp256r1 and secp384r1; -pq libraries are as before.
+  - aws-lc-rs replaces ring for all cryptography, so there is one crypto library. -pq libraries
+    offer the same groups as before.
+  - The default build offers X25519 and secp256r1, no longer secp384r1. A server built on rustls
+    preferred secp384r1, which cost a HelloRetryRequest on every first handshake between such
+    peers. A peer that accepts only secp384r1 can no longer connect to a default build.
   - qs_tls_provider() returns "aws-lc-rs" where it returned "ring".
   - The default build now also advertises ECDSA P-521 in signature_algorithms.
   - The default libraries are larger, and an idle connection takes about 1.2 KB more memory.

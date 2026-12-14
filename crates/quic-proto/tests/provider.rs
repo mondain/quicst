@@ -31,19 +31,8 @@ mod classical {
             .iter()
             .map(|g| g.name())
             .collect();
-        assert_eq!(
-            got,
-            [
-                NamedGroup::X25519,
-                NamedGroup::secp256r1,
-                NamedGroup::secp384r1
-            ]
-        );
+        assert_eq!(got, [NamedGroup::X25519, NamedGroup::secp256r1]);
     }
-
-    // rustls's server picks the group, and ranks secp384r1 above X25519 and secp256r1 whatever
-    // order the lists are in. So the default build ends on secp384r1, after a HelloRetryRequest
-    // because the client's key share was X25519. The same was true with ring.
 
     /// A peer that prefers the hybrid group and has the three classical ones too.
     fn hybrid() -> Arc<CryptoProvider> {
@@ -88,23 +77,41 @@ mod classical {
     }
 
     #[test]
-    fn two_default_peers_agree_on_secp384r1() {
+    fn two_default_peers_agree_on_x25519() {
         let got = negotiated(
             quic_proto::default_provider(),
             quic_proto::default_provider(),
         );
-        assert_eq!(got.as_deref(), Some("secp384r1"));
+        assert_eq!(got.as_deref(), Some("X25519"));
+    }
+
+    fn only(group: &'static dyn rustls::crypto::SupportedKxGroup) -> Arc<CryptoProvider> {
+        let mut p = aws_lc_rs::default_provider();
+        p.kx_groups = vec![group];
+        Arc::new(p)
+    }
+
+    /// secp256r1 is the group TLS 1.3 requires: a peer with nothing else must still connect.
+    #[test]
+    fn a_peer_with_only_secp256r1_connects_either_way() {
+        let p256 = || only(aws_lc_rs::kx_group::SECP256R1);
+        for (c, s) in [
+            (p256(), quic_proto::default_provider()),
+            (quic_proto::default_provider(), p256()),
+        ] {
+            assert_eq!(negotiated(c, s).as_deref(), Some("secp256r1"));
+        }
     }
 
     #[test]
     fn a_default_client_uses_a_classical_group_against_a_hybrid_server() {
         let got = negotiated(quic_proto::default_provider(), hybrid());
-        assert_eq!(got.as_deref(), Some("secp384r1"));
+        assert_eq!(got.as_deref(), Some("X25519"));
     }
 
     #[test]
     fn a_hybrid_client_falls_back_against_a_default_server() {
         let got = negotiated(hybrid(), quic_proto::default_provider());
-        assert_eq!(got.as_deref(), Some("secp384r1"));
+        assert_eq!(got.as_deref(), Some("X25519"));
     }
 }
