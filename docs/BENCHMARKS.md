@@ -502,13 +502,13 @@ when the new median is more than 5% worse and the runs do not overlap.
 
 | Measure | ring | aws-lc-rs | change |
 |---|---|---|---|
-| Server CPU s per GB, 32 clients | 0.811 | 0.823 | +1.5% |
-| Server CPU us per 10 KB request, 64 clients | 10.45 | 10.73 | +2.7% |
-| Single connection down, Mbit/s | 10,965 | 10,773 | -1.8% |
-| Single connection up, Mbit/s | 10,873 | 10,896 | +0.2% |
-| Handshake CPU, both ends, us | 1586 | 639 | -60% |
-| Memory per idle connection, bytes | 17,403 | 18,640 | +7.1% (fails; accepted) |
-| `libquic_capi.so`, bytes | 2,618,768 | 4,849,352 | +85% |
+| Server CPU s per GB, 32 clients | 0.805 | 0.823 | +2.2% |
+| Server CPU us per 10 KB request, 64 clients | 10.44 | 10.66 | +2.1% |
+| Single connection down, Mbit/s | 10,947 | 10,871 | -0.7% |
+| Single connection up, Mbit/s | 10,907 | 10,846 | -0.6% |
+| Handshake CPU, both ends, us | 1591 | 345 | -78% |
+| Memory per idle connection, bytes | 17,362 | 18,325 | +5.5% (fails; accepted) |
+| `libquic_capi.so`, bytes | 2,618,768 | 4,849,232 | +85% |
 
 - **CPU jitter entropy.** As first built, aws-lc seeded its generator from CPU timing noise: 34 ms on
   the first random number of every process, which showed as -19% on 200 MB transfers and in short
@@ -516,8 +516,8 @@ when the new median is more than 5% worse and the runs do not overlap.
 - **Idle memory.** Live heap grows about 860 bytes per connection, all in key objects held inside
   rustls (header protection keys 504 bytes against about 260). rustls also keeps two TLS record keys
   per connection that QUIC does not use, with either library.
-- **Handshake group.** The default build negotiates secp384r1 after a HelloRetryRequest, because
-  rustls's server ranks it above X25519, with ring as with aws-lc-rs. The handshake row compares
-  like with like, but it is not an X25519 handshake.
+- **Handshake group.** The ring build negotiated secp384r1 after a HelloRetryRequest, because
+  rustls's server ranks it above X25519. The default build no longer offers secp384r1, so it now
+  uses X25519 with no retry. With secp384r1 still offered, aws-lc-rs measured 639 us.
 - **Not measured:** arm64, macOS, Windows, a real network, and the glibc version the libraries need
   for arm64 (a local x86_64 build in Ubuntu 22.04 needs at most 2.34, both variants).

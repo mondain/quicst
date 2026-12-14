@@ -48,7 +48,7 @@ Claims are source-verified or covered by a named test; "not audited" means we di
 | Negotiated with picoquic | X25519 (classical), both directions | picoquic has the hybrid group in its source; the build tested here did not negotiate it |
 | Negotiated with msquic | secp384r1 (classical), both directions | The build tested here uses OpenSSL 3.0, which has no ML-KEM |
 | Certificates and signatures | Classical only (no ML-DSA) | Authentication is not post-quantum |
-| Handshake cost | about 0.65 ms against 0.4 ms for X25519 alone on aws-lc-rs, one more datagram each way (the default build currently negotiates secp384r1, about 0.64 ms) | In-process, release, both ends (`--test post_quantum -- --ignored`) |
+| Handshake cost | about 0.65 ms against 0.4 ms for X25519 alone on aws-lc-rs, one more datagram each way (the default build, X25519, about 0.35 ms) | In-process, release, both ends (`--test post_quantum -- --ignored`) |
 
 ### Interop and performance (loopback, one shared host)
 
