@@ -1,6 +1,14 @@
 quicst changelog
 ================
 
+Unreleased
+----------
+
+Fixed
+  - The macOS C library is named @rpath/libquic_capi.dylib. Before, it carried the path it was
+    built at, so programs linked against a released library failed to start.
+  - The Windows C library now ships with its import library, native/windows-x86_64*/quic_capi.lib.
+
 0.2.0 (2026-12-13)
 ------------------
 
