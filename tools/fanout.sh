@@ -10,10 +10,11 @@
 # ONLY (space separated subset of: own own-mmsg own-workers kuic picoquic msquic mvfstr).
 # mvfstr (bulk only) needs .upstream/mvfst built (see tools/throughput-mvfstr.sh); it cannot speak the
 # perf protocol, so its clients are its own tperf clients, saturating for MVFSTR_SECS (3) seconds.
+# BIN: another quic-perf binary to use (default target/release/quic-perf).
 # Reports aggregate goodput, server CPU seconds, and CPU per GB (bulk) or per 1000 requests (small).
 set -u
 PQ=${1:?picoquicdemo}; PQCERT=${2:?certs}; MQ=${3:?secnetperf}; MQLIB=${4:?msquic lib dir}
-ROOT=$(cd "$(dirname "$0")/.." && pwd); BIN=$ROOT/target/release/quic-perf
+ROOT=$(cd "$(dirname "$0")/.." && pwd); BIN=${BIN:-$ROOT/target/release/quic-perf}
 CLIENTS=${CLIENTS:-32}; WORKLOAD=${WORKLOAD:-bulk}; MB=${MB:-50}; SECS=${SECS:-5}
 SC=${SERVER_CORES:-0}; CC=${CLIENT_CORES:-1-7}; RUNS=${RUNS:-3}; B=${BASE_PORT:-5200}
 ONLY=${ONLY:-"own own-mmsg own-workers kuic picoquic msquic mvfstr"}
