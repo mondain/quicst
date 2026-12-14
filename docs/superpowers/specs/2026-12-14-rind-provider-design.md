@@ -1,6 +1,6 @@
 # Replace aws-lc-rs with rind
 
-Status: awaiting approval (2026-12-14).
+Status: approved (2026-12-14).
 
 ## Intent
 
@@ -28,7 +28,9 @@ is no FIPS path after this change.
   (AEAD, header protection, HKDF, HMAC, random). Not the `rind-aws-lc-rs` rename adapter: the code
   should name what it runs on.
 - rustls uses the `rind-rustls` provider, and no crate enables rustls's `aws_lc_rs` or `ring`
-  features. This covers tests, `quic-perf`, `fuzz` and `interop/wt`.
+  features. This covers tests, `quic-perf` and `fuzz`. Exception, found while planning:
+  `interop/wt`'s peer (`web-transport-quinn`) has no rind backend, so that test crate, which is
+  outside the workspace and ships nothing, keeps aws-lc-rs on the peer's side.
 - Versions: `rind` 0.5, `rind-rustls` 0.23.5 (MSRV 1.90, ours is 1.91).
 - Key exchange offered is unchanged, listed explicitly: default build X25519 and secp256r1;
   `post-quantum` build X25519MLKEM768, X25519, secp256r1, secp384r1 in that order.
