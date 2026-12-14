@@ -648,6 +648,7 @@ dependencies = [
  "kio",
  "kuic",
  "kuic-sock",
+ "libc",
  "moq-crypto",
  "rcgen",
  "rind-rcgen",
@@ -668,6 +669,7 @@ version = "0.2.1"
 dependencies = [
  "bytes",
  "kio",
+ "kongest",
  "kuic",
  "quic-driver",
  "quic-harness",

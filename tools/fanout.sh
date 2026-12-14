@@ -13,6 +13,10 @@
 # BIN: another quic-perf binary to use (default target/release/quic-perf).
 # Reports aggregate goodput, server CPU seconds, and CPU per GB (bulk) or per 1000 requests (small).
 set -u
+# Like for like: our engine and kuic run the same congestion controller (kuic has no NewReno, so
+# CUBIC unless QUIC_PERF_CC says bbr), and both use GSO and GRO. QUIC_PERF_MAX_SEGS=1 turns GSO off
+# for those two; picoquic, msquic and mvfstr ignore it, so they are left out of such a run.
+export QUIC_PERF_CC=${QUIC_PERF_CC:-cubic}
 PQ=${1:?picoquicdemo}; PQCERT=${2:?certs}; MQ=${3:?secnetperf}; MQLIB=${4:?msquic lib dir}
 ROOT=$(cd "$(dirname "$0")/.." && pwd); BIN=${BIN:-$ROOT/target/release/quic-perf}
 CLIENTS=${CLIENTS:-32}; WORKLOAD=${WORKLOAD:-bulk}; MB=${MB:-50}; SECS=${SECS:-5}
@@ -53,6 +57,13 @@ client_args() {
   else echo "--streams 8 --up 100 --down 10k --duration $SECS"; fi
 }
 
+OFFLOAD=on
+if [ "${QUIC_PERF_MAX_SEGS:-}" = 1 ]; then
+  OFFLOAD=off; kept=""
+  for n in $ONLY; do case $n in own*|kuic) kept="$kept $n";; esac; done
+  ONLY=$kept
+fi
+echo "GSO $OFFLOAD, congestion control of own and kuic: $QUIC_PERF_CC" >&2
 printf '%-12s %10s %10s %10s %12s %6s\n' stack "Gbit/s" "wall s" "cpu s" \
   "$([ "$WORKLOAD" = bulk ] && echo 'cpu s/GB' || echo 'cpu us/req')" fail
 for name in $ONLY; do

@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 bytes = "1"
 kio = "0.7"
+kongest = "=0.1.2"
 kuic = "=0.1.2"
 quic-harness = { path = "../quic-harness" }
 quic-proto = { path = "../quic-proto" }

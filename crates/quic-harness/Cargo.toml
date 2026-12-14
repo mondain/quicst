@@ -15,4 +15,5 @@ kuic-sock = "=0.1.1"
 moq-crypto = { version = "0.22", default-features = false }
 rcgen = { version = "0.14", default-features = false, features = ["pem"] }
 rind-rcgen = "0.14"
+libc = "0.2"
 rustls = { version = "0.23.47", default-features = false, features = ["std"] }

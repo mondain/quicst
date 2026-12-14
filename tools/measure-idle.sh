@@ -12,6 +12,8 @@
 # Needs: cargo build -p quic-perf --release. Numbers include allocator slack and per-thread
 # pools; read them as a comparison under one method, not as the exact size of a connection.
 set -u
+# Our engine and kuic run the same congestion controller (kuic has no NewReno).
+export QUIC_PERF_CC=${QUIC_PERF_CC:-cubic}
 N=${1:?connections}; SPC=${2:?streams per connection}; PQ=${3:?picoquicdemo}; PQCERT=${4:?certs}; MQ=${5:?secnetperf}; MQLIB=${6:?msquic lib dir}
 ROOT=$(cd "$(dirname "$0")/.." && pwd); BIN=${BIN:-$ROOT/target/release/quic-perf}
 WORK=$(mktemp -d); PID=""

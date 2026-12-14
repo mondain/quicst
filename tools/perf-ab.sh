@@ -8,6 +8,8 @@
 set -eu -o pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 RUNS=${RUNS:-7}
+# An old/new comparison of our engine alone: keep the engine default controller.
+export QUIC_PERF_CC=${QUIC_PERF_CC:-newreno}
 
 save() {
   local out=$1 t=$ROOT/target

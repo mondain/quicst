@@ -20,6 +20,8 @@ pub struct Outgoing {
     pub remote: SocketAddr,
     pub ecn: Option<EcnCodepoint>,
     pub data: Bytes,
+    /// When `data` holds several datagrams (a GSO train), their size; the last may be shorter.
+    pub segment: Option<usize>,
 }
 
 /// A kuic endpoint plus its connections, driven entirely by the caller.
@@ -32,6 +34,8 @@ pub struct Node {
     connections: BTreeMap<ConnectionHandle, Connection>,
     accepted: Vec<ConnectionHandle>,
     outbound: Vec<Outgoing>,
+    /// Where the endpoint writes its stateless replies; kept to spare an allocation per datagram.
+    scratch: Vec<u8>,
 }
 
 impl Node {
@@ -55,6 +59,7 @@ impl Node {
             connections: BTreeMap::new(),
             accepted: Vec::new(),
             outbound: Vec::new(),
+            scratch: Vec::with_capacity(payload),
         })
     }
 
@@ -86,12 +91,24 @@ impl Node {
         ecn: Option<EcnCodepoint>,
         data: &[u8],
     ) {
-        let mut scratch = Vec::with_capacity(self.payload);
+        self.handle_datagram_bytes(now, remote, ecn, BytesMut::from(data));
+    }
+
+    /// [`Node::handle_datagram`] without the copy, for a driver that owns the buffer.
+    pub fn handle_datagram_bytes(
+        &mut self,
+        now: Instant,
+        remote: SocketAddr,
+        ecn: Option<EcnCodepoint>,
+        data: BytesMut,
+    ) {
+        let mut scratch = std::mem::take(&mut self.scratch);
+        scratch.clear();
         let received = Received {
             remote,
             local_ip: None,
             ecn,
-            data: BytesMut::from(data),
+            data,
             arrival: Some(now),
         };
         match self.endpoint.handle(now, received, &mut scratch) {
@@ -106,6 +123,7 @@ impl Node {
                     remote: transmit.remote,
                     ecn: transmit.ecn,
                     data: Bytes::copy_from_slice(&scratch[..transmit.size]),
+                    segment: None,
                 });
             }
             Some(DatagramEvent::NewConnection(incoming)) => {
@@ -121,19 +139,29 @@ impl Node {
                                 remote: transmit.remote,
                                 ecn: transmit.ecn,
                                 data: Bytes::copy_from_slice(&buf[..transmit.size]),
+                                segment: None,
                             });
                         }
                     }
                 }
             }
         }
+        self.scratch = scratch;
     }
 
     /// Run timers and connection/endpoint event exchange, then return every datagram to send.
     ///
-    /// GSO trains are split into single datagrams here; a socket driver that wants GSO
-    /// would use the transmit's segment size instead.
+    /// GSO trains are split into single datagrams here; [`Node::drive_trains`] keeps them.
     pub fn drive(&mut self, now: Instant) -> Vec<Outgoing> {
+        self.drive_with(now, MAX_DATAGRAMS, true)
+    }
+
+    /// [`Node::drive`], keeping each train of up to `max_datagrams` whole for a GSO send.
+    pub fn drive_trains(&mut self, now: Instant, max_datagrams: usize) -> Vec<Outgoing> {
+        self.drive_with(now, max_datagrams.max(1), false)
+    }
+
+    fn drive_with(&mut self, now: Instant, max_datagrams: usize, split: bool) -> Vec<Outgoing> {
         let waiter = kio::Waiter::noop();
         let mut buf = Vec::with_capacity(self.payload);
         loop {
@@ -146,10 +174,19 @@ impl Node {
                     endpoint_events.push((handle, event));
                 }
                 while let Poll::Ready(transmit) =
-                    conn.poll_transmit(&waiter, now, MAX_DATAGRAMS, &mut buf)
+                    conn.poll_transmit(&waiter, now, max_datagrams, &mut buf)
                 {
                     let mut data = Bytes::copy_from_slice(&buf[..transmit.size]);
                     buf.clear();
+                    if !split {
+                        self.outbound.push(Outgoing {
+                            remote: transmit.remote,
+                            ecn: transmit.ecn,
+                            segment: transmit.segment_size.filter(|&s| s < data.len()),
+                            data,
+                        });
+                        continue;
+                    }
                     let segment = transmit.segment_size.unwrap_or(data.len()).max(1);
                     while !data.is_empty() {
                         let n = segment.min(data.len());
@@ -157,6 +194,7 @@ impl Node {
                             remote: transmit.remote,
                             ecn: transmit.ecn,
                             data: data.split_to(n),
+                            segment: None,
                         });
                     }
                 }
