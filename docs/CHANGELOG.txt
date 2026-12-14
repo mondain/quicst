@@ -18,6 +18,11 @@ Changed
     Builds run from outside the checkout need to set the variable.
   - Building from source now always needs a C toolchain and cmake (Windows may also need NASM).
 
+Fixed
+  - The receiver acknowledges while it drains its socket (every 48 KiB), not only once the socket
+    is empty. With Linux's default socket buffers, a sender limited by its window waited on us:
+    one stream from kuic ran at about 5.5 Gbit/s on loopback and now runs at about 10.
+
 0.2.1 (2026-12-13)
 ------------------
 

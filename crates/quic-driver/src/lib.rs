@@ -22,6 +22,11 @@ const MIN_CAP: usize = 4;
 /// Slots of 64 KiB (room for a whole GRO burst each) when receiving with `recvmmsg`.
 const RX_SLOTS: usize = 8;
 const RX_SLOT: usize = 65536;
+/// Bytes to take off the socket before sending what they call for. A sender limited by its window
+/// waits for these acknowledgements, so they cannot wait until the socket is empty. Counted in
+/// bytes, not datagrams: a queue of small ones, such as acknowledgements from many peers, is
+/// drained in one go so that the answer to it is not sent in small pieces.
+const ACK_EVERY_BYTES: usize = 48 * 1024;
 /// Messages (each a GSO burst to one peer) gathered before one `sendmmsg`.
 const MAX_MSGS: usize = 32;
 /// Transmit buffer when several bursts are gathered: room for a few full ones.
@@ -193,7 +198,13 @@ impl Driver {
     /// anything moved.
     pub fn pump(&mut self, ep: &mut Endpoint) -> io::Result<bool> {
         let mut moved = false;
+        // Bytes received since the last transmit.
+        let mut unanswered = 0;
         loop {
+            if unanswered >= ACK_EVERY_BYTES {
+                self.transmit(ep)?;
+                unanswered = 0;
+            }
             if self.multi_rx {
                 self.rx_meta.clear();
                 match self
@@ -204,6 +215,7 @@ impl Driver {
                         for (i, r) in self.rx_meta.iter().enumerate() {
                             let base = i * RX_SLOT;
                             for d in r.datagrams() {
+                                unanswered += d.len();
                                 let range = base + d.start..base + d.end;
                                 if self.trace {
                                     eprintln!(
@@ -229,6 +241,7 @@ impl Driver {
             match self.sock.recv(&mut self.rx) {
                 Ok(r) => {
                     for d in r.datagrams() {
+                        unanswered += d.len();
                         if self.trace {
                             eprintln!(
                                 "{:>8}us RX {} bytes from {} first={:#04x}",
