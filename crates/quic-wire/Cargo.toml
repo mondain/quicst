@@ -1,6 +1,6 @@
 [package]
 name = "quic-wire"
-version = "0.2.1"
+version = "0.3.0"
 description = "QUIC wire formats (RFC 9000, RFC 9221): varints, headers, frames, transport parameters. no_std, no dependencies."
 edition.workspace = true
 license.workspace = true

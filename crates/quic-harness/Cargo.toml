@@ -1,6 +1,6 @@
 [package]
 name = "quic-harness"
-version = "0.2.1"
+version = "0.3.0"
 description = "Sans-I/O drivers and loopback test harness around kuic"
 edition.workspace = true
 license.workspace = true

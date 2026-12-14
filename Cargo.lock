@@ -550,7 +550,7 @@ dependencies = [
 
 [[package]]
 name = "quic-capi"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "quic-driver",
  "quic-harness",
@@ -563,14 +563,14 @@ dependencies = [
 
 [[package]]
 name = "quic-crypto"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "rind",
 ]
 
 [[package]]
 name = "quic-driver"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "quic-harness",
  "quic-proto",
@@ -580,7 +580,7 @@ dependencies = [
 
 [[package]]
 name = "quic-harness"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "kio",
@@ -595,7 +595,7 @@ dependencies = [
 
 [[package]]
 name = "quic-jni"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "jni",
  "quic-capi",
@@ -603,7 +603,7 @@ dependencies = [
 
 [[package]]
 name = "quic-perf"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "kio",
@@ -617,7 +617,7 @@ dependencies = [
 
 [[package]]
 name = "quic-proto"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "quic-crypto",
  "quic-harness",
@@ -630,22 +630,22 @@ dependencies = [
 
 [[package]]
 name = "quic-recovery"
-version = "0.2.1"
+version = "0.3.0"
 
 [[package]]
 name = "quic-udp"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "quic-wire"
-version = "0.2.1"
+version = "0.3.0"
 
 [[package]]
 name = "quic-wt"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "quic-harness",
  "quic-proto",
