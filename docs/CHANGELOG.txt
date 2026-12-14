@@ -1,8 +1,8 @@
 quicst changelog
 ================
 
-Unreleased
-----------
+0.2.1 (2026-12-13)
+------------------
 
 Fixed
   - The macOS C library is named @rpath/libquic_capi.dylib. Before, it carried the path it was
