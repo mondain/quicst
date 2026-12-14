@@ -5,6 +5,8 @@
 # <imquic-moq-relay-dir> holds examples/.libs/imquic-moq-relay and src/.libs/libimquic.so.
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+# Cargo reads .cargo/config.toml only from inside the checkout; this script may run from anywhere.
+export AWS_LC_SYS_NO_JITTER_ENTROPY=${AWS_LC_SYS_NO_JITTER_ENTROPY:-1}
 IMQ=$1
 CERTS=${2:-$ROOT/../picoquic/certs}
 PORT=${PORT:-14443}

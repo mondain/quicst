@@ -5,6 +5,8 @@
 #   tools/capi-test.sh
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+# Cargo reads .cargo/config.toml only from inside the checkout; this script may run from anywhere.
+export AWS_LC_SYS_NO_JITTER_ENTROPY=${AWS_LC_SYS_NO_JITTER_ENTROPY:-1}
 INC=$ROOT/crates/quic-capi/include
 WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
 # QUICST_FEATURES=post-quantum builds (and tests) the aws-lc-rs / X25519MLKEM768 variant.

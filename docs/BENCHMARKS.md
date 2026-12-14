@@ -516,5 +516,8 @@ when the new median is more than 5% worse and the runs do not overlap.
 - **Idle memory.** Live heap grows about 860 bytes per connection, all in key objects held inside
   rustls (header protection keys 504 bytes against about 260). rustls also keeps two TLS record keys
   per connection that QUIC does not use, with either library.
+- **Handshake group.** The default build negotiates secp384r1 after a HelloRetryRequest, because
+  rustls's server ranks it above X25519, with ring as with aws-lc-rs. The handshake row compares
+  like with like, but it is not an X25519 handshake.
 - **Not measured:** arm64, macOS, Windows, a real network, and the glibc version the libraries need
-  when built in CI.
+  for arm64 (a local x86_64 build in Ubuntu 22.04 needs at most 2.34, both variants).
