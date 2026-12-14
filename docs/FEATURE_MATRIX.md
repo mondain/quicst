@@ -1,6 +1,6 @@
 # Feature matrix
 
-Last updated 2026-12-13, for quicst 0.2.0. The sections up to the upstream audit are what quicst (our own engine, `crates/quic-proto` and friends) does today. The sections after it are the upstream audit from 2026-12-11 that the project started from, with its last column rewritten to say what happened.
+Last updated 2026-12-13, for quicst 0.2.1. The sections up to the upstream audit are what quicst (our own engine, `crates/quic-proto` and friends) does today. The sections after it are the upstream audit from 2026-12-11 that the project started from, with its last column rewritten to say what happened.
 
 Claims are source-verified or covered by a named test; "not audited" means we did not look at that stack. Measured numbers live in `docs/BENCHMARKS.md` and carry its caveats (single shared host, wide error bars).
 

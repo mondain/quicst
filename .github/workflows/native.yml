@@ -89,8 +89,18 @@ jobs:
           DIR="native/${{ matrix.platform }}${{ matrix.variant == 'pq' && '-pq' || '' }}"
           mkdir -p "$DIR" include
           cp "target/release/${{ matrix.jni }}" "target/release/${{ matrix.capi }}" "$DIR/"
+          # Windows links against an import library, not the DLL itself. cargo names it
+          # quic_capi.dll.lib; linkers and CMake's find_library look for quic_capi.lib.
+          if [[ "${{ matrix.platform }}" == windows-* ]]; then
+            cp target/release/quic_capi.dll.lib "$DIR/quic_capi.lib"
+          fi
           cp crates/quic-capi/include/quicst.h include/
           cp LICENSE NOTICE THIRD-PARTY-LICENSES.txt native/
+      - name: Check that the macOS library can be found through an rpath
+        if: startsWith(matrix.platform, 'macos')
+        run: |
+          DIR="native/${{ matrix.platform }}${{ matrix.variant == 'pq' && '-pq' || '' }}"
+          otool -D "$DIR/${{ matrix.capi }}" | tee /dev/stderr | grep -qx '@rpath/libquic_capi.dylib'
       - name: Report glibc requirement
         if: startsWith(matrix.platform, 'linux')
         run: objdump -T "native/${{ matrix.platform }}${{ matrix.variant == 'pq' && '-pq' || '' }}/${{ matrix.jni }}" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1
