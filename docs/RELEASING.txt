@@ -60,7 +60,7 @@ Until 1.0, MINOR is the breaking-change number and PATCH is everything compatibl
     them in anger; native.yml builds them only on demand (manual run, platforms input) and treats a
     failure there as non-blocking. Linux native libraries are built in an Ubuntu 22.04 container so they
     need glibc 2.34 or newer.
-  - TLS: both builds use rustls with aws-lc-rs. The default build offers classical key exchange
+  - TLS: both builds use rustls with rind (rind-rustls). The default build offers classical key exchange
     groups; the post-quantum build (cargo feature post-quantum) offers X25519MLKEM768 first. Same
     C ABI; qs_tls_provider() says which one a library is.
     Both variants are released from the same tag; the post-quantum files carry the suffix

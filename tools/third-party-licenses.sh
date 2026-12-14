@@ -17,6 +17,13 @@ NO_TEXT = {
     "cesu8": (["COPYRIGHT-RUST.txt"],
               "The package ships no licence text. It is offered under Apache-2.0 or MIT; both "
               "texts appear elsewhere in this file."),
+    # rind's portable fallback for CPUs without its assembly: listed because every target is.
+    "libcrux-hacl-rs": ([], "The package ships no licence text. It is offered under Apache-2.0; that text appears "
+               "elsewhere in this file."),
+    "libcrux-poly1305": ([], "The package ships no licence text. It is offered under Apache-2.0; that text appears "
+               "elsewhere in this file."),
+    # For UEFI targets only, pulled in by getrandom. Its licence statement is in AUTHORS.
+    "r-efi": (["AUTHORS"], "The licence statement is in the package's AUTHORS file."),
 }
 
 def cargo(*args):
@@ -45,7 +52,7 @@ for name, version in sorted(linked):
     if not files and name in NO_TEXT:
         files, note = NO_TEXT[name]
         notes.append(f"{name} {version}: {note}")
-    if not files:
+    if not files and name not in NO_TEXT:
         missing.append(f"{name} {version}")
     rows.append(f"  {name} {version}  ({package['license']})  {package.get('repository') or ''}".rstrip())
     for f in files:

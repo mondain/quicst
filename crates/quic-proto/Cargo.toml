@@ -17,7 +17,7 @@ rustls = { version = "0.23.47", default-features = false, features = ["std"] }
 
 [features]
 # Offer the hybrid post-quantum group X25519MLKEM768, preferred (see src/provider.rs).
-post-quantum = ["rustls/prefer-post-quantum"]
+post-quantum = []
 
 [dev-dependencies]
 quic-harness = { path = "../quic-harness" }

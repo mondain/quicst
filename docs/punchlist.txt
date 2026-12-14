@@ -95,7 +95,7 @@ E. Packaging and integration
 F. Later
  [x] F1 Post-quantum build (CI: ci.yml job post-quantum; native.yml builds every platform twice, native/<platform>-pq/;
         not yet run on GitHub): cargo feature `post-quantum` (quic-proto, quic-capi, quic-jni, quic-perf) switches TLS from ring to
-        aws-lc-rs, which offers X25519MLKEM768 first and falls back to classical groups. qs_tls_provider(), qs_conn_kx_group(),
+        aws-lc-rs (rind since 2026-12-14), which offers X25519MLKEM768 first and falls back to classical groups. qs_tls_provider(), qs_conn_kx_group(),
         Connection::key_exchange_group(). Tests: hybrid negotiated, survives loss of its multi-packet flights, classical
         fallback; C API check; interop matrix passes with a PQ client. Not done: PQ signatures (ML-DSA), a PQ artifact in
         native.yml, relay Maven profile for it, confirmation that picoquic/msquic ever pick the hybrid group.

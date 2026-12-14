@@ -5,18 +5,16 @@ Unreleased
 ----------
 
 Changed
-  - aws-lc-rs replaces ring for all cryptography, so there is one crypto library. -pq libraries
-    offer the same groups as before.
+  - rind replaces ring for all cryptography (through rind-rustls for TLS). -pq libraries offer the
+    same groups as before. Know before you deploy it: rind is below 1.0, was written with AI
+    coding agents, has had no third-party audit and is not FIPS 140-3 validated.
+  - AES-128-GCM is now preferred over AES-256-GCM (ChaCha20-Poly1305 on a CPU without AES
+    instructions). All three TLS 1.3 suites are still offered.
   - The default build offers X25519 and secp256r1, no longer secp384r1. A server built on rustls
     preferred secp384r1, which cost a HelloRetryRequest on every first handshake between such
     peers. A peer that accepts only secp384r1 can no longer connect to a default build.
-  - qs_tls_provider() returns "aws-lc-rs" where it returned "ring".
-  - The default build now also advertises ECDSA P-521 in signature_algorithms.
-  - The default libraries are larger, and an idle connection takes about 1.2 KB more memory.
-  - aws-lc's CPU jitter entropy source is turned off (AWS_LC_SYS_NO_JITTER_ENTROPY=1 in
-    .cargo/config.toml): it cost about 34 ms per process, in the earlier -pq libraries too.
-    Builds run from outside the checkout need to set the variable.
-  - Building from source now always needs a C toolchain and cmake (Windows may also need NASM).
+  - qs_tls_provider() returns "rind" where it returned "ring".
+  - Building from source no longer needs a C compiler or cmake.
 
 Fixed
   - The receiver acknowledges while it drains its socket (every 48 KiB), not only once the socket

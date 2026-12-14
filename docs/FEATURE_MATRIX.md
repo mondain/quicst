@@ -9,7 +9,7 @@ Claims are source-verified or covered by a named test; "not audited" means we di
 | Capability | quicst | kuic | mvfstr | Evidence or note |
 |---|---|---|---|---|
 | Sans-I/O QUIC v1 core | Yes, written from the RFCs; core forbids `unsafe` | Yes | Yes | kuic is now only a test oracle and perf peer, never in the shipped libraries |
-| TLS 1.3 | rustls; aws-lc-rs | rustls (rind) | aws-lc-rs or ring | |
+| TLS 1.3 | rustls; rind | rustls (rind) | aws-lc-rs or ring | |
 | Post-quantum key exchange | X25519MLKEM768 in the `post-quantum` build; see the next section | X25519MLKEM768 (negotiated with quicst, both directions) | not audited | |
 | Congestion control | NewReno (default), CUBIC, BBR (v1 state machine, ack-rate bandwidth estimate) | BBR3, CUBIC, GCC, SCReAM | BBR, CUBIC, NewReno | Choice per endpoint (`congestion_control`); BENCHMARKS "Congestion control choices". BBR on a real lossy link is unverified |
 | Pacing | Token bucket, `2 x cwnd / srtt` | yes | yes | Needed once GSO bursts were on |
@@ -48,7 +48,7 @@ Claims are source-verified or covered by a named test; "not audited" means we di
 | Negotiated with picoquic | X25519 (classical), both directions | picoquic has the hybrid group in its source; the build tested here did not negotiate it |
 | Negotiated with msquic | secp384r1 (classical), both directions | The build tested here uses OpenSSL 3.0, which has no ML-KEM |
 | Certificates and signatures | Classical only (no ML-DSA) | Authentication is not post-quantum |
-| Handshake cost | about 0.65 ms against 0.4 ms for X25519 alone on aws-lc-rs, one more datagram each way (the default build, X25519, about 0.35 ms) | In-process, release, both ends (`--test post_quantum -- --ignored`) |
+| Handshake cost | about 0.33 ms against 0.27 ms for X25519 alone on rind, one more datagram each way (the default build, X25519, about 0.28 ms) | In-process, release, both ends (`--test post_quantum -- --ignored`) |
 
 ### Interop and performance (loopback, one shared host)
 
