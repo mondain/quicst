@@ -627,7 +627,7 @@ dependencies = [
 name = "quic-crypto"
 version = "0.2.1"
 dependencies = [
- "ring",
+ "aws-lc-rs",
 ]
 
 [[package]]

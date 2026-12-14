@@ -1,5 +1,5 @@
 use crate::Suite;
-use ring::hkdf::{self, KeyType};
+use aws_lc_rs::hkdf::{self, KeyType};
 
 /// Longest secret held (SHA-512 sized), leaving room for larger hashes later.
 const MAX_SECRET: usize = 64;

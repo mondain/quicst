@@ -1,5 +1,5 @@
 use crate::{Error, Result, Suite};
-use ring::{aead, aead::quic};
+use aws_lc_rs::{aead, aead::quic};
 
 /// AEAD tag length for every suite QUIC uses.
 pub const TAG_LEN: usize = 16;

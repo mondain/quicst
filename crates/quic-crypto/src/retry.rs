@@ -1,5 +1,5 @@
 use crate::{Error, Result};
-use ring::aead;
+use aws_lc_rs::aead;
 
 /// RFC 9001 section 5.8, fixed key and nonce for QUIC version 1 Retry integrity.
 const RETRY_KEY_V1: [u8; 16] = [

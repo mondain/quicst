@@ -1,4 +1,4 @@
-use ring::{aead, aead::quic, hkdf};
+use aws_lc_rs::{aead, aead::quic, hkdf};
 
 /// An AEAD plus hash pairing that QUIC can negotiate through TLS 1.3.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
