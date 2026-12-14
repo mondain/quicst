@@ -1,4 +1,4 @@
-use aws_lc_rs::{aead, aead::quic, hkdf};
+use rind::{aead, aead::quic, hkdf};
 
 /// An AEAD plus hash pairing that QUIC can negotiate through TLS 1.3.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -55,10 +55,10 @@ impl Suite {
         }
     }
 
-    pub(crate) fn hkdf(self) -> hkdf::Algorithm {
+    pub(crate) fn hkdf(self) -> &'static hkdf::Algorithm {
         match self {
-            Self::Aes256GcmSha384 => hkdf::HKDF_SHA384,
-            _ => hkdf::HKDF_SHA256,
+            Self::Aes256GcmSha384 => &hkdf::HKDF_SHA384,
+            _ => &hkdf::HKDF_SHA256,
         }
     }
 

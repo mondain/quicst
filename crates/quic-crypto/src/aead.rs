@@ -1,12 +1,12 @@
 use crate::{Error, Result, Suite};
-use aws_lc_rs::{aead, aead::quic};
+use rind::{aead, aead::quic};
 
 /// AEAD tag length for every suite QUIC uses.
 pub const TAG_LEN: usize = 16;
 
 /// A packet protection key and its IV (RFC 9001 section 5.1).
 pub struct PacketKey {
-    key: aead::LessSafeKey,
+    key: aead::Key,
     iv: [u8; 12],
     suite: Suite,
 }
@@ -19,9 +19,8 @@ impl core::fmt::Debug for PacketKey {
 
 impl PacketKey {
     pub(crate) fn new(suite: Suite, key: &[u8], iv: [u8; 12]) -> Self {
-        let unbound = aead::UnboundKey::new(suite.aead(), key).expect("key length matches suite");
         Self {
-            key: aead::LessSafeKey::new(unbound),
+            key: aead::Key::new(suite.aead(), key).expect("key length matches suite"),
             iv,
             suite,
         }
@@ -58,11 +57,7 @@ impl PacketKey {
         let (aad, rest) = buf.split_at_mut(header_len);
         let tag = self
             .key
-            .seal_in_place_separate_tag(
-                self.nonce(pn),
-                aead::Aad::from(&*aad),
-                &mut rest[..payload_len],
-            )
+            .seal_in_place_separate_tag(self.nonce(pn), aad, &mut rest[..payload_len])
             .map_err(|_| Error::Length)?;
         rest[payload_len..payload_len + TAG_LEN].copy_from_slice(tag.as_ref());
         Ok(total)
@@ -77,7 +72,7 @@ impl PacketKey {
         let (aad, rest) = buf.split_at_mut(header_len);
         let plain = self
             .key
-            .open_in_place(self.nonce(pn), aead::Aad::from(&*aad), rest)
+            .open_in_place(self.nonce(pn), aad, rest)
             .map_err(|_| Error::Decrypt)?;
         Ok(plain.len())
     }
@@ -116,7 +111,8 @@ impl HeaderKey {
 
     /// The 5-byte mask for a 16-byte ciphertext sample.
     pub fn mask(&self, sample: &[u8]) -> Result<[u8; 5]> {
-        self.key.new_mask(sample).map_err(|_| Error::Length)
+        let sample = sample.try_into().map_err(|_| Error::Length)?;
+        Ok(self.key.mask(sample))
     }
 
     /// Add header protection to a packet whose AEAD sealing is complete. `pn_offset` is where

@@ -1,5 +1,5 @@
 use crate::{Error, Result};
-use aws_lc_rs::aead;
+use rind::aead;
 
 /// RFC 9001 section 5.8, fixed key and nonce for QUIC version 1 Retry integrity.
 const RETRY_KEY_V1: [u8; 16] = [
@@ -26,13 +26,11 @@ pub fn retry_integrity_tag(original_dcid: &[u8], retry_without_tag: &[u8]) -> Re
     n += original_dcid.len();
     pseudo[n..n + retry_without_tag.len()].copy_from_slice(retry_without_tag);
     n += retry_without_tag.len();
-    let key = aead::LessSafeKey::new(
-        aead::UnboundKey::new(&aead::AES_128_GCM, &RETRY_KEY_V1).expect("16-byte key"),
-    );
+    let key = aead::Key::new(&aead::AES_128_GCM, &RETRY_KEY_V1).expect("16-byte key");
     let tag = key
         .seal_in_place_separate_tag(
             aead::Nonce::assume_unique_for_key(RETRY_NONCE_V1),
-            aead::Aad::from(&pseudo[..n]),
+            &pseudo[..n],
             &mut [],
         )
         .map_err(|_| Error::Length)?;
