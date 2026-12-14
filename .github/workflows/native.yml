@@ -3,8 +3,8 @@ name: Native libraries
 # (libquic_capi, used by libmoq and moqxr) for each platform and uploads them as artifacts.
 # Nothing is committed: the relay or a release job downloads the artifacts. The layout matches
 # what the relay's NativeLibraryLoader looks for: native/<os>-<arch>/<library file>.
-# Each platform is built twice: the default (TLS on ring) and the post-quantum variant (cargo
-# feature post-quantum: aws-lc-rs, hybrid X25519MLKEM768), staged under native/<os>-<arch>-pq/.
+# Each platform is built twice: the default (classical key exchange) and the post-quantum variant (cargo
+# feature post-quantum: hybrid X25519MLKEM768 first), staged under native/<os>-<arch>-pq/.
 # Both have the same C ABI and JNI exports; qs_tls_provider() tells them apart.
 # Only Linux (x86_64 and arm64) builds by default, on push, pull request and manual runs. macOS and
 # Windows build on demand only: start the workflow by hand (Actions, "Run workflow") and set

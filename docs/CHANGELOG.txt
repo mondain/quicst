@@ -1,6 +1,17 @@
 quicst changelog
 ================
 
+Unreleased
+----------
+
+Changed
+  - aws-lc-rs replaces ring for all cryptography, so there is one crypto library. The default build
+    still offers only X25519, secp256r1 and secp384r1; -pq libraries are as before.
+  - qs_tls_provider() returns "aws-lc-rs" where it returned "ring".
+  - The default build now also advertises ECDSA P-521 in signature_algorithms.
+  - The default libraries are larger.
+  - Building from source now always needs a C toolchain and cmake (Windows may also need NASM).
+
 0.2.1 (2026-12-13)
 ------------------
 

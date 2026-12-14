@@ -33,7 +33,7 @@ jobs:
       - run: cargo build --release --locked -p quic-capi -p quic-jni
       - run: test -f target/release/libquicst_jni.so
   post-quantum:
-    # TLS through aws-lc-rs with the hybrid X25519MLKEM768 group: lints, the engine tests including
+    # The build that offers the hybrid X25519MLKEM768 group: lints, the engine tests including
     # the hybrid handshake tests, and the C API test against that build.
     runs-on: ubuntu-24.04
     steps:

@@ -30,9 +30,9 @@ tools/third-party-licenses.sh --check
 step "fmt"
 cargo fmt --all --check
 
-step "clippy, default TLS (ring)"
+step "clippy, default key exchange"
 cargo clippy --workspace --all-targets --locked -- -D warnings
-step "clippy, post-quantum TLS (aws-lc-rs)"
+step "clippy, post-quantum key exchange"
 cargo clippy -p quic-proto -p quic-capi -p quic-jni -p quic-perf --all-targets --features post-quantum -- -D warnings
 
 step "tests, stable"
@@ -42,7 +42,7 @@ cargo test -p quic-proto --features post-quantum --locked
 step "tests, Rust $MSRV (minimum)"
 cargo "+$MSRV" test --workspace --locked
 
-step "C API test, ring"
+step "C API test, default"
 tools/capi-test.sh
 step "C API test, post-quantum"
 QUICST_FEATURES=post-quantum tools/capi-test.sh

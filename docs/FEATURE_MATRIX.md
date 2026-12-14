@@ -9,7 +9,7 @@ Claims are source-verified or covered by a named test; "not audited" means we di
 | Capability | quicst | kuic | mvfstr | Evidence or note |
 |---|---|---|---|---|
 | Sans-I/O QUIC v1 core | Yes, written from the RFCs; core forbids `unsafe` | Yes | Yes | kuic is now only a test oracle and perf peer, never in the shipped libraries |
-| TLS 1.3 | rustls; `ring` by default | rustls (rind) | aws-lc-rs or ring | |
+| TLS 1.3 | rustls; aws-lc-rs | rustls (rind) | aws-lc-rs or ring | |
 | Post-quantum key exchange | X25519MLKEM768 in the `post-quantum` build; see the next section | X25519MLKEM768 (negotiated with quicst, both directions) | not audited | |
 | Congestion control | NewReno (default), CUBIC, BBR (v1 state machine, ack-rate bandwidth estimate) | BBR3, CUBIC, GCC, SCReAM | BBR, CUBIC, NewReno | Choice per endpoint (`congestion_control`); BENCHMARKS "Congestion control choices". BBR on a real lossy link is unverified |
 | Pacing | Token bucket, `2 x cwnd / srtt` | yes | yes | Needed once GSO bursts were on |
@@ -40,8 +40,8 @@ Claims are source-verified or covered by a named test; "not audited" means we di
 
 | Aspect | quicst today | Evidence or note |
 |---|---|---|
-| Hybrid key exchange | X25519MLKEM768, offered first, classical fallback | cargo feature `post-quantum` (aws-lc-rs instead of `ring`); `quic-proto/tests/post_quantum.rs`, including loss of the multi-packet flights |
-| Default build | No post-quantum key exchange (`ring` has none) | |
+| Hybrid key exchange | X25519MLKEM768, offered first, classical fallback | cargo feature `post-quantum`; `quic-proto/tests/post_quantum.rs`, including loss of the multi-packet flights |
+| Default build | Classical key exchange groups only | |
 | Released libraries | `-pq` variants for all four platforms, same C ABI and JNI contract | Run only on Linux x86_64 (C tests from the release files; relay quicst tests from a CI build) |
 | Querying it | C: `qs_tls_provider()`, `qs_conn_kx_group()`. Java: not exposed | The C echo test asserts the group for each build |
 | Negotiated with kuic | X25519MLKEM768, both directions | Measured 2026-12-12 |
