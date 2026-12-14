@@ -14,7 +14,7 @@ Include what you can: affected version or commit, a description, steps or a pack
 
 ## Scope
 
-In scope: the Rust crates in this repository (`quic-wire`, `quic-crypto`, `quic-recovery`, `quic-udp`, `quic-proto`, `quic-driver`), the C API (`quic-capi`) and the JNI layer (`quic-jni`). Typical issues: memory-safety bugs in the FFI crates, panics or unbounded resource use reachable from the network, amplification or reflection, and protocol violations that weaken the guarantees of RFC 9000 and RFC 9001.
+In scope: the Rust crates in this repository (`quic-wire`, `quic-crypto`, `quic-recovery`, `quic-udp`, `quic-proto`, `quic-driver`, `quic-wt`), the C API (`quic-capi`) and the JNI layer (`quic-jni`). Typical issues: memory-safety bugs in the FFI crates, panics or unbounded resource use reachable from the network, amplification or reflection, and protocol violations that weaken the guarantees of RFC 9000 and RFC 9001.
 
 Out of scope: the test and benchmark tools (`quic-perf`, `quic-harness`), vulnerabilities in third-party stacks used as test peers (picoquic, msquic, kuic), and weaknesses in dependencies that have their own reporting channels (report those upstream).
 

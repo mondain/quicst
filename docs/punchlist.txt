@@ -93,14 +93,44 @@ E. Packaging and integration
         client-only); reliable reset unproven against other stacks.
 
 F. Later
- [x] F1 Post-quantum build (CI: ci.yml job post-quantum; native.yml builds every platform twice, native/<platform>-pq/;
-        not yet run on GitHub): cargo feature `post-quantum` (quic-proto, quic-capi, quic-jni, quic-perf) switches TLS from ring to
+ [x] F1 Post-quantum build (CI: ci.yml job post-quantum; native.yml builds every platform twice, native/<platform>-pq/): cargo feature `post-quantum` (quic-proto, quic-capi, quic-jni, quic-perf) switches TLS from ring to
         aws-lc-rs (rind since 2026-12-14), which offers X25519MLKEM768 first and falls back to classical groups. qs_tls_provider(), qs_conn_kx_group(),
         Connection::key_exchange_group(). Tests: hybrid negotiated, survives loss of its multi-packet flights, classical
-        fallback; C API check; interop matrix passes with a PQ client. Not done: PQ signatures (ML-DSA), a PQ artifact in
-        native.yml, relay Maven profile for it, confirmation that picoquic/msquic ever pick the hybrid group.
+        fallback; C API check; interop matrix passes with a PQ client. Releases carry -pq libraries. Not done: PQ
+        signatures (ML-DSA), relay Maven profile for the PQ variant, confirmation that picoquic/msquic ever pick the hybrid group.
  [x] F3 Scratchpad cleaned (464 MB of logs, backups, dep tests, old build trees). Kept for verification: pq/ (picoquicdemo), mq2/ (msquic secnetperf), moq5-quicst/ (moq5 test build).
  Out of scope for now: WebTransport/HTTP3, qlog
+
+H. Publishing to crates.io (surveyed 2026-12-14 at v0.3.0; nothing is published yet)
+ A dry run in a scratch copy (renames plus version pins only) packaged and verified all eight library
+ crates: wire, crypto, recovery, udp, proto, driver, wt and the C API.
+
+ Decide first
+ [ ] H1 Which crates to publish, and what the crate "quicst" is (free on crates.io): the engine, a facade
+        over it for Rust users, or the C API. quic-jni, quic-harness and quic-perf stay unpublished.
+ [ ] H2 Names: quic-proto (quinn's) and quic-udp are taken; quicst and quicst-* are all free. Rename the
+        packages, and the library names and imports with them.
+
+ Required to publish
+ [ ] H3 A version on every path dependency (in [workspace.dependencies]); remove publish = false from the
+        published crates only.
+ [ ] H4 NOTICE inside the wt package: it contains ported MIT code whose notice must travel with it. LICENSE
+        in every package. Today no package contains either.
+
+ Wanted before a first release
+ [ ] H5 Metadata: repository (cargo warns today), readme, keywords, categories; a README per crate that
+        repeats the rind warning (unaudited, below 1.0, not FIPS).
+ [ ] H6 API docs: undocumented public items in wt (73), C API (33), udp (8), proto (1).
+ [ ] H7 Public API review: the types of proto, wt, driver and udp have no #[non_exhaustive], so adding a field
+        or variant breaks callers; rustls 0.23 types are part of the API.
+ [ ] H8 Enable private vulnerability reporting on GitHub: SECURITY.md points to it and it is off.
+ [ ] H9 Tests in a published package do not build (they use the unpublished quic-harness). Accept, or move
+        the certificate helper somewhere they can reach.
+ [ ] H10 Release process: RELEASING.txt (publish order, what the gate checks), a CI dry run of cargo package,
+        cargo-semver-checks and cargo-audit (neither is installed or in CI), a crates.io token or trusted
+        publishing. A published version cannot be removed, only yanked.
+ The renames change crate names and imports, so this is a MINOR release (0.4.0). The C library, header
+ and libquicst_jni are unaffected.
 
 Fuzzing how-to (needs a nightly toolchain and `cargo install cargo-fuzz`):
   cd fuzz && cargo +nightly fuzz run initial_frames     # also: wire_frames, wire_headers, endpoint_datagram, established (-s none)
