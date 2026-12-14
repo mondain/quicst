@@ -1,6 +1,6 @@
 # Benchmark and correctness gate
 
-Goal: compare this stack (kuic core plus candidate drivers) against msquic and picoquic using QUIC performance tests that already exist, so results are not self-authored workloads. mvfstr is a secondary Rust comparison.
+Goal: compare this stack (our own engine; `kuic` core before ADR-0003) against msquic and picoquic using QUIC performance tests that already exist, so results are not self-authored workloads. mvfstr is a secondary Rust comparison.
 
 Run all stacks on the same host, compiler/profile, packet sizes, congestion controller and network impairment settings. Record pinned commit SHAs, crate versions, OS/kernel/CPU/NIC, and CPU governor/affinity.
 

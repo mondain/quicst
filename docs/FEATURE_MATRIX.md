@@ -33,7 +33,7 @@ Claims are source-verified or covered by a named test; "not audited" means we di
 | Fuzzing | `cargo-fuzz`: wire frames and headers, endpoint datagrams, handshake-stage frames, established connections; plus stable mutation tests | Fuzz targets, simulator | Virtual clock tests | 30 minutes per target on 8 cores; found one remote panic in stream reassembly, fixed. C API and JNI entry points are not fuzzed |
 | qlog / event logging | No | not audited | not audited | |
 | WebTransport over HTTP/3 | Server drafts 02, 16, 17; client 16, 17; one session per connection | not audited | not audited | `crates/quic-wt`; README "WebTransport". Draft-17 is tested only against ourselves |
-| Platforms | Linux x86_64 and arm64 (fast path); macOS arm64 and Windows x86_64 libraries through a portable UDP fallback | Windows, macOS, Linux | Linux only | All eight library builds are in the 0.1.0 release. The macOS and Windows ones have never been run; Windows has no import libraries. The relay has not been run on arm64 |
+| Platforms | Linux x86_64 and arm64 (fast path); macOS arm64 and Windows x86_64 through a portable UDP fallback | Windows, macOS, Linux | Linux only | Each release carries all four platforms, default and `-pq`, with a Windows import library. The macOS and Windows libraries have never been run, nor have the arm64 release files |
 | Rust MSRV | 1.91 | 1.91 | 1.95 | |
 
 ### Post-quantum TLS
@@ -56,7 +56,7 @@ Claims are source-verified or covered by a named test; "not audited" means we di
 |---|---|
 | picoquic, msquic | 41-case matrix passes, both directions, including Retry, key update at 500 packets, NAT rebinding, migration and a large ClientHello (`tools/interop.sh`); it also passes with the post-quantum build, where these two peers negotiate a classical group |
 | kuic | Passes as client and server (Retry, key update) |
-| Bulk transfer, native pairs, 200 MB download | quicst 9.0 Gbit/s, msquic 9.1, picoquic 6.6, kuic 3.0, mvfstr 10.9 with GSO and pacing off (BENCHMARKS caveats: differences under about 30% are noise) |
+| Bulk transfer, native pairs, 200 MB download | quicst 11.3 Gbit/s, kuic 9.7, msquic 9.1, picoquic 6.5, with GSO and 8 MiB socket buffers (BENCHMARKS, "rind in place of aws-lc-rs"). mvfstr was not in that run |
 | Idle memory per stream | quicst about 547 bytes, picoquic about 583, kuic about 650 to 700, msquic about 5,270 |
 
 ### Integration surface
@@ -66,8 +66,8 @@ Claims are source-verified or covered by a named test; "not audited" means we di
 | C API (`quic-capi`, `quicst.h`) | Polling, no callbacks, C11 and C++17 header, struct_size rule, built-in UDP driver, thread-safe waker, tickets and 0-RTT, preferred address, reliable reset, stream reports, flush query, TLS provider and key-exchange group queries | A header-compatibility check in CI |
 | JNI (`quic-jni`) and the red5 relay | Third QUIC transport next to picoquic and quiche: server, outbound client, relay peering, moq-lite-06 (moql://) peering, certificate reload, tickets, preferred address (system property or environment variable), WebTransport sessions on the same port | https:// Lite peers are refused; relay-to-relay peering over WebTransport; qlog |
 | libmoq (moq5) | Client facade and a polled server listener (`moq_quicst_listener_t`), reliable reset, commit/close reports, stream-drain scheduling, `poll_flush`, WebTransport client | The service endpoint is client-only, so the listener is reachable only through the adapter API; no TSAN or valgrind run |
-| moqxr | `--libmoq-backend quicst`, raw QUIC or WebTransport; builds with no picoquic at all | |
-| Upstream status | The libmoq, moqxr and relay changes are not yet merged in those projects | |
+| moqxr | Own publisher over quicst, raw QUIC or WebTransport (`--quic-stack quicst`); through libmoq with `--libmoq-backend quicst`; builds with no picoquic at all | The libmoq route is not merged |
+| Upstream status | Merged in the red5 relay and, for its own publisher, in moqxr. Open: moq5#87 (libmoq), moqxr#191 (libmoq route) | |
 | End to end | moqxr publisher, Java relay on quicst, libmoq receiver, draft 16: 603 objects received in every one of six runs. Fan-out: 256 subscribers at once on draft 22, 160 on drafts 18 and 22; the same publisher against a picoquic relay served 160 | Other relays only partly (imquic accepted SETUP and the announce but its catalog flow did not reach the receiver). Not run with the post-quantum libraries |
 
 ## Upstream audit (2026-12-11)

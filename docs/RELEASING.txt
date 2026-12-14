@@ -1,7 +1,7 @@
 quicst versioning and release policy
 ====================================
 
-Status: proposed with the first release in mind. quicst is 0.x, unaudited, and nothing is
+Status: in use since 0.1.0. quicst is 0.x, unaudited, and nothing is
 published to crates.io (every crate has publish = false). What is "released" today is a tag, the
 native libraries built from it, and the C header that goes with them.
 
