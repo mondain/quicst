@@ -491,3 +491,30 @@ The relay sends the publisher one catalog FETCH per subscriber, and a libmoq pub
 | WebTransport | 1.301 | 1.250 | 1.254 | 1.254 |
 
 No measurable difference: WebTransport adds a few bytes at the start of each stream and nothing to the payload. Draft-02 (browsers) was not measured, nor were datagrams.
+
+## aws-lc-rs in place of ring (2026-12-14)
+
+`tools/perf-ab.sh`: the build saved before the change (ring) against the build with aws-lc-rs, run
+alternately, 7 runs each, own engine at both ends, default build, loopback, i7-9700 (8 cores, powersave
+governor), load 0.9 at the start. A single-connection sample is the best of 5 transfers of 200 MB,
+because identical binaries land near 8 or 10.5 Gbit/s from one transfer to the next. A measure fails
+when the new median is more than 5% worse and the runs do not overlap.
+
+| Measure | ring | aws-lc-rs | change |
+|---|---|---|---|
+| Server CPU s per GB, 32 clients | 0.811 | 0.823 | +1.5% |
+| Server CPU us per 10 KB request, 64 clients | 10.45 | 10.73 | +2.7% |
+| Single connection down, Mbit/s | 10,965 | 10,773 | -1.8% |
+| Single connection up, Mbit/s | 10,873 | 10,896 | +0.2% |
+| Handshake CPU, both ends, us | 1586 | 639 | -60% |
+| Memory per idle connection, bytes | 17,403 | 18,640 | +7.1% (fails; accepted) |
+| `libquic_capi.so`, bytes | 2,618,768 | 4,849,352 | +85% |
+
+- **CPU jitter entropy.** As first built, aws-lc seeded its generator from CPU timing noise: 34 ms on
+  the first random number of every process, which showed as -19% on 200 MB transfers and in short
+  processes generally. `.cargo/config.toml` turns that source off.
+- **Idle memory.** Live heap grows about 860 bytes per connection, all in key objects held inside
+  rustls (header protection keys 504 bytes against about 260). rustls also keeps two TLS record keys
+  per connection that QUIC does not use, with either library.
+- **Not measured:** arm64, macOS, Windows, a real network, and the glibc version the libraries need
+  when built in CI.
