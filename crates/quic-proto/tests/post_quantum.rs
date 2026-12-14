@@ -114,7 +114,7 @@ fn a_server_without_the_hybrid_group_falls_back_to_a_classical_one() {
 }
 
 /// What the hybrid group costs: CPU for a full handshake (both ends, in process) and bytes on
-/// the wire, against classical X25519 on aws-lc-rs and on ring.
+/// the wire, against classical X25519.
 /// `cargo test -p quic-proto --features post-quantum --release --test post_quantum -- --ignored --nocapture`
 #[test]
 #[ignore]
@@ -139,6 +139,4 @@ fn handshake_cost() {
     measure("aws-lc-rs X25519MLKEM768", c, s);
     let (c, s) = pq_configs(Some("X25519"), Some("X25519"));
     measure("aws-lc-rs X25519", c, s);
-    let (c, s) = common::configs();
-    measure("ring X25519", c, s);
 }

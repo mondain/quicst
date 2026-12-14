@@ -11,13 +11,12 @@ publish = false
 quic-wire = { path = "../quic-wire" }
 quic-crypto = { path = "../quic-crypto" }
 quic-recovery = { path = "../quic-recovery" }
-ring = "0.17.14"
-rustls = { version = "0.23.47", default-features = false, features = ["std", "ring"] }
+aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys"] }
+rustls = { version = "0.23.47", default-features = false, features = ["std", "aws_lc_rs"] }
 
 [features]
-# TLS through aws-lc-rs instead of ring, which brings the hybrid post-quantum group
-# X25519MLKEM768 (offered first). ring's rustls provider has no post-quantum key exchange.
-post-quantum = ["rustls/aws-lc-rs", "rustls/prefer-post-quantum"]
+# Offer the hybrid post-quantum group X25519MLKEM768, preferred (see src/provider.rs).
+post-quantum = ["rustls/prefer-post-quantum"]
 
 [dev-dependencies]
 quic-harness = { path = "../quic-harness" }

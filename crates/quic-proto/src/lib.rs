@@ -10,6 +10,7 @@
 mod connection;
 mod crypto;
 mod endpoint;
+mod provider;
 mod ranges;
 mod recvbuf;
 mod sendbuf;
@@ -20,5 +21,6 @@ pub use connection::{
     ServerOrigin, Side, Stats, StreamError, ecn,
 };
 pub use endpoint::{Endpoint, Handle};
+pub use provider::default_provider;
 pub use quic_recovery::{Algorithm as CongestionControl, Instant};
 pub use sendbuf::SharedBytes;

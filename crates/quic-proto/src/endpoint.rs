@@ -2,12 +2,12 @@
 //! connections it owns: the caller supplies datagrams, remote addresses and time.
 
 use crate::connection::{Config, Connection, Event, ServerOrigin, reset_token};
+use aws_lc_rs::{aead, hmac, rand::SecureRandom, rand::SystemRandom};
 use quic_recovery::Instant;
 use quic_wire::{
     ConnectionId, Header, PacketType, VERSION_1, Writer, parse_invariants, write_retry,
     write_version_negotiation,
 };
-use ring::{aead, hmac, rand::SecureRandom, rand::SystemRandom};
 use rustls::pki_types::ServerName;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::net::SocketAddr;

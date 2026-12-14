@@ -1,8 +1,8 @@
 #![allow(dead_code, deprecated)]
 use quic_harness::certs::Identity;
+use quic_proto::default_provider;
 use quic_proto::{Config, Connection, Event, Instant};
 use rustls::RootCertStore;
-use rustls::crypto::ring::default_provider;
 use rustls::pki_types::ServerName;
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -14,7 +14,7 @@ pub fn configs() -> (Arc<rustls::ClientConfig>, Arc<rustls::ServerConfig>) {
     let id = Identity::self_signed(&["localhost"]).unwrap();
     let mut roots = RootCertStore::empty();
     roots.add(id.cert.clone()).unwrap();
-    let provider = Arc::new(default_provider());
+    let provider = default_provider();
     let mut server = rustls::ServerConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(&[&rustls::version::TLS13])
         .unwrap()

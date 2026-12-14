@@ -5,6 +5,7 @@ use crate::ranges::RangeSet;
 use crate::recvbuf::RecvBuf;
 use crate::sendbuf::SendBuf;
 use crate::tls::Tls;
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use quic_recovery::{
     AnyController, Config as RecConfig, Controller, Instant, Pacer, Recovery, SentPacket,
     Space as RSpace, TimeoutAction,
@@ -14,7 +15,6 @@ use quic_wire::{
     VERSION_1, VarInt, Writer, decode_packet_number, packet_number_len, write_ack, write_long,
     write_short,
 };
-use ring::rand::{SecureRandom, SystemRandom};
 use rustls::quic::KeyChange;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::SocketAddr;
@@ -4083,8 +4083,8 @@ pub(crate) fn random_cid(rng: &SystemRandom, len: usize, shard: Option<u8>) -> C
 /// The stateless reset token for `cid` under `key` (RFC 9000 section 10.3.2): a keyed hash, so
 /// an endpoint that lost all state can still recompute it.
 pub(crate) fn reset_token(key: &[u8; 32], cid: &[u8]) -> [u8; 16] {
-    let k = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key);
-    let tag = ring::hmac::sign(&k, cid);
+    let k = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, key);
+    let tag = aws_lc_rs::hmac::sign(&k, cid);
     let mut out = [0u8; 16];
     out.copy_from_slice(&tag.as_ref()[..16]);
     out
