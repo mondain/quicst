@@ -2,12 +2,12 @@
 //! connections it owns: the caller supplies datagrams, remote addresses and time.
 
 use crate::connection::{Config, Connection, Event, ServerOrigin, reset_token};
-use aws_lc_rs::{aead, hmac, rand::SecureRandom, rand::SystemRandom};
 use quic_recovery::Instant;
 use quic_wire::{
     ConnectionId, Header, PacketType, VERSION_1, Writer, parse_invariants, write_retry,
     write_version_negotiation,
 };
+use rind::{aead, hmac, rand};
 use rustls::pki_types::ServerName;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::net::SocketAddr;
@@ -103,7 +103,7 @@ impl Endpoint {
             tx_ecn: 0,
             secret: {
                 let mut k = [0u8; 32];
-                SystemRandom::new().fill(&mut k).expect("system randomness");
+                rand::fill(&mut k).expect("system randomness");
                 k
             },
             retry: false,
@@ -142,16 +142,14 @@ impl Endpoint {
         self.retry = on;
     }
 
-    fn retry_key(&self) -> aead::LessSafeKey {
+    fn retry_key(&self) -> aead::Key {
         self.token_key(b"quicst retry token")
     }
 
-    fn token_key(&self, label: &[u8]) -> aead::LessSafeKey {
-        let k = hmac::Key::new(hmac::HMAC_SHA256, &self.secret);
+    fn token_key(&self, label: &[u8]) -> aead::Key {
+        let k = hmac::Key::new(&hmac::HMAC_SHA256, &self.secret);
         let d = hmac::sign(&k, label);
-        aead::LessSafeKey::new(
-            aead::UnboundKey::new(&aead::CHACHA20_POLY1305, d.as_ref()).expect("32-byte key"),
-        )
+        aead::Key::new(&aead::CHACHA20_POLY1305, d.as_ref()).expect("32-byte key")
     }
 
     fn addr_bytes(a: &SocketAddr) -> Vec<u8> {
@@ -177,17 +175,11 @@ impl Endpoint {
         plain.extend_from_slice(odcid.as_slice());
         plain.extend_from_slice(&now.as_micros().to_be_bytes());
         let mut nonce = [0u8; 12];
-        SystemRandom::new()
-            .fill(&mut nonce)
-            .expect("system randomness");
+        rand::fill(&mut nonce).expect("system randomness");
         let mut out = nonce.to_vec();
         let mut body = plain;
         self.retry_key()
-            .seal_in_place_append_tag(
-                aead::Nonce::assume_unique_for_key(nonce),
-                aead::Aad::empty(),
-                &mut body,
-            )
+            .seal_in_place_append_tag(aead::Nonce::assume_unique_for_key(nonce), &[], &mut body)
             .expect("sealing a short token");
         out.extend_from_slice(&body);
         out
@@ -200,17 +192,11 @@ impl Endpoint {
         plain.truncate(plain.len() - 2);
         plain.extend_from_slice(&(now.as_micros() + NEW_TOKEN_LIFETIME_US).to_be_bytes());
         let mut nonce = [0u8; 12];
-        SystemRandom::new()
-            .fill(&mut nonce)
-            .expect("system randomness");
+        rand::fill(&mut nonce).expect("system randomness");
         let mut out = nonce.to_vec();
         let mut body = plain;
         self.token_key(b"quicst new token")
-            .seal_in_place_append_tag(
-                aead::Nonce::assume_unique_for_key(nonce),
-                aead::Aad::empty(),
-                &mut body,
-            )
+            .seal_in_place_append_tag(aead::Nonce::assume_unique_for_key(nonce), &[], &mut body)
             .expect("sealing a short token");
         out.extend_from_slice(&body);
         out
@@ -223,12 +209,12 @@ impl Endpoint {
         }
         let (nonce, ct) = token.split_at(12);
         let mut body = ct.to_vec();
-        let Ok(nonce) = aead::Nonce::try_assume_unique_for_key(nonce) else {
+        let Ok(nonce) = <[u8; 12]>::try_from(nonce).map(aead::Nonce::assume_unique_for_key) else {
             return false;
         };
-        let Ok(plain) =
-            self.token_key(b"quicst new token")
-                .open_in_place(nonce, aead::Aad::empty(), &mut body)
+        let Ok(plain) = self
+            .token_key(b"quicst new token")
+            .open_in_place(nonce, &[], &mut body)
         else {
             return false;
         };
@@ -273,8 +259,10 @@ impl Endpoint {
         let plain = self
             .retry_key()
             .open_in_place(
-                aead::Nonce::try_assume_unique_for_key(nonce).ok()?,
-                aead::Aad::empty(),
+                <[u8; 12]>::try_from(nonce)
+                    .map(aead::Nonce::assume_unique_for_key)
+                    .ok()?,
+                &[],
                 &mut body,
             )
             .ok()?;
@@ -327,7 +315,7 @@ impl Endpoint {
         let mut buf = [0u8; 600];
         let mut w = Writer::new(&mut buf);
         let mut rnd = [0u8; 1];
-        let _ = SystemRandom::new().fill(&mut rnd);
+        let _ = rand::fill(&mut rnd);
         // Our answer swaps the client's IDs, and lists the one version we speak.
         if write_version_negotiation(&mut w, scid, dcid, &[VERSION_1], rnd[0]).is_ok() {
             let p = w.written().to_vec();
@@ -336,10 +324,9 @@ impl Endpoint {
     }
 
     fn send_retry(&mut self, now: Instant, remote: SocketAddr, h: &Header<'_>) {
-        let rng = SystemRandom::new();
         let mut cid = [0u8; 20];
         let len = self.cfg.cid_len.clamp(4, 20);
-        rng.fill(&mut cid[..len]).expect("system randomness");
+        rand::fill(&mut cid[..len]).expect("system randomness");
         if let Some(shard) = self.cfg.cid_shard {
             cid[0] = shard;
         }
@@ -352,7 +339,7 @@ impl Endpoint {
         let mut buf = [0u8; 256];
         let mut w = Writer::new(&mut buf);
         let mut rnd = [0u8; 1];
-        let _ = rng.fill(&mut rnd);
+        let _ = rand::fill(&mut rnd);
         if write_retry(&mut w, VERSION_1, &h.scid, &new_cid, &token, rnd[0]).is_err() {
             return;
         }
@@ -372,13 +359,12 @@ impl Endpoint {
         if incoming <= MIN {
             return;
         }
-        let rng = SystemRandom::new();
         let mut rnd = [0u8; 2];
-        let _ = rng.fill(&mut rnd);
+        let _ = rand::fill(&mut rnd);
         // Around 43 bytes or more, like a small real packet, but always below the trigger.
         let len = (43 + usize::from(rnd[0]) % 20).min(incoming - 1);
         let mut pkt = vec![0u8; len];
-        let _ = rng.fill(&mut pkt);
+        let _ = rand::fill(&mut pkt);
         pkt[0] = 0x40 | (pkt[0] & 0x3f); // looks like a short header packet
         let token = reset_token(&self.secret, dcid.as_slice());
         pkt[len - 16..].copy_from_slice(&token);

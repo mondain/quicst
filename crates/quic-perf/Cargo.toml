@@ -15,7 +15,7 @@ kuic = "=0.1.2"
 quic-harness = { path = "../quic-harness" }
 quic-proto = { path = "../quic-proto" }
 quic-driver = { path = "../quic-driver" }
-rustls = { version = "0.23.47", default-features = false, features = ["std", "aws_lc_rs"] }
+rustls = { version = "0.23.47", default-features = false, features = ["std"] }
 
 [features]
 # Count live heap bytes in the perf binary (printed by `server --verbose 1` once a second).

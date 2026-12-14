@@ -1,4 +1,4 @@
-//! Handshakes with the hybrid post-quantum group X25519MLKEM768 (aws-lc-rs provider).
+//! Handshakes with the hybrid post-quantum group X25519MLKEM768 (rind provider).
 //! Run with `cargo test -p quic-proto --features post-quantum --test post_quantum`.
 #![cfg(feature = "post-quantum")]
 #![allow(deprecated)]
@@ -6,8 +6,8 @@ mod common;
 use common::{ALPN, Net};
 use quic_harness::certs::Identity;
 use quic_proto::{Config, Dir, Event};
+use rind_rustls::default_provider;
 use rustls::RootCertStore;
-use rustls::crypto::aws_lc_rs::default_provider;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -136,7 +136,7 @@ fn handshake_cost() {
         );
     }
     let (c, s) = pq_configs(None, None);
-    measure("aws-lc-rs X25519MLKEM768", c, s);
+    measure("rind X25519MLKEM768", c, s);
     let (c, s) = pq_configs(Some("X25519"), Some("X25519"));
-    measure("aws-lc-rs X25519", c, s);
+    measure("rind X25519", c, s);
 }

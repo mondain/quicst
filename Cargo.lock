@@ -681,11 +681,12 @@ dependencies = [
 name = "quic-proto"
 version = "0.2.1"
 dependencies = [
- "aws-lc-rs",
  "quic-crypto",
  "quic-harness",
  "quic-recovery",
  "quic-wire",
+ "rind",
+ "rind-rustls",
  "rustls",
 ]
 

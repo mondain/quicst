@@ -11,18 +11,25 @@ use std::time::Duration;
 pub const ALPN: &[u8] = b"test";
 
 pub fn configs() -> (Arc<rustls::ClientConfig>, Arc<rustls::ServerConfig>) {
+    configs_with(default_provider(), default_provider())
+}
+
+/// [`configs`] with a chosen provider on each side.
+pub fn configs_with(
+    client_provider: Arc<rustls::crypto::CryptoProvider>,
+    server_provider: Arc<rustls::crypto::CryptoProvider>,
+) -> (Arc<rustls::ClientConfig>, Arc<rustls::ServerConfig>) {
     let id = Identity::self_signed(&["localhost"]).unwrap();
     let mut roots = RootCertStore::empty();
     roots.add(id.cert.clone()).unwrap();
-    let provider = default_provider();
-    let mut server = rustls::ServerConfig::builder_with_provider(provider.clone())
+    let mut server = rustls::ServerConfig::builder_with_provider(server_provider)
         .with_protocol_versions(&[&rustls::version::TLS13])
         .unwrap()
         .with_no_client_auth()
         .with_single_cert(vec![id.cert], id.key)
         .unwrap();
     server.alpn_protocols = vec![ALPN.to_vec()];
-    let mut client = rustls::ClientConfig::builder_with_provider(provider)
+    let mut client = rustls::ClientConfig::builder_with_provider(client_provider)
         .with_protocol_versions(&[&rustls::version::TLS13])
         .unwrap()
         .with_root_certificates(roots)
@@ -58,6 +65,14 @@ pub struct Net {
 impl Net {
     pub fn new() -> Self {
         Self::with_config(Config::default(), Config::default())
+    }
+
+    pub fn with_providers(
+        client: Arc<rustls::crypto::CryptoProvider>,
+        server: Arc<rustls::crypto::CryptoProvider>,
+    ) -> Self {
+        let (c, s) = configs_with(client, server);
+        Self::with_tls(Config::default(), Config::default(), c, s)
     }
 
     pub fn with_config(ccfg: Config, scfg: Config) -> Self {
