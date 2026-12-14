@@ -1911,3 +1911,25 @@ pub unsafe extern "C" fn qs_waker_free(w: *mut QsWaker) {
         }
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustls::server::ProducesTickets;
+
+    /// Computed independently (ChaCha20-Poly1305, 12-byte nonce then ciphertext and tag): tickets
+    /// must survive a move to another crypto library when nodes share the key.
+    #[test]
+    fn a_ticket_sealed_elsewhere_with_the_same_key_opens() {
+        let hex = "000102030405060708090a0b3da2c496d87f51a570b9f3406fe83a36e1cd46b371cd411f3baff4670aaedcb2a3cfc5a0b5df46cb";
+        let sealed: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect();
+        let t = KeyedTicketer::new(&[0x22; 32]).unwrap();
+        assert_eq!(
+            t.decrypt(&sealed).as_deref(),
+            Some(&b"ticket from a ring build"[..])
+        );
+    }
+}

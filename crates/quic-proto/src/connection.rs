@@ -4178,3 +4178,18 @@ fn unpack_level(v: u64) -> (usize, u64) {
 
 #[allow(dead_code)]
 const _: u64 = NO_ERROR;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Computed independently (HMAC-SHA256): a node on another crypto library must get the same
+    /// token from the same secret, or a rolling upgrade breaks stateless reset.
+    #[test]
+    fn reset_tokens_do_not_depend_on_the_crypto_library() {
+        assert_eq!(
+            reset_token(&[0x11; 32], &[1, 2, 3, 4, 5, 6, 7, 8]),
+            0x250a8578172bf9cdcfe1d3eccd2fab1a_u128.to_be_bytes()
+        );
+    }
+}
