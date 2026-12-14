@@ -16,9 +16,9 @@ save() {
   mkdir -p "$out/lib" "$out/lib-pq"
   cd "$ROOT"
   cargo build --release --locked -p quic-capi -p quic-jni --features quic-capi/post-quantum,quic-jni/post-quantum
-  cp "$t/release/libquic_capi.so" "$t/release/libquicst_jni.so" "$out/lib-pq/"
+  cp "$t/release/libquicst.so" "$t/release/libquicst_jni.so" "$out/lib-pq/"
   cargo build --release --locked -p quic-capi -p quic-jni
-  cp "$t/release/libquic_capi.so" "$t/release/libquicst_jni.so" "$out/lib/"
+  cp "$t/release/libquicst.so" "$t/release/libquicst_jni.so" "$out/lib/"
   cargo build --release --locked -p quic-perf
   cp "$t/release/quic-perf" "$out/"
   local hs
@@ -103,8 +103,11 @@ compare() {
   python3 -I "$ROOT/tools/perf-gate.py" < "$WORK/runs" || rc=$?
   cp "$WORK/runs" "$new/runs-against-$(basename "$old").txt"
   printf '\n%-32s %12s %12s\n' "library bytes" old new
-  for f in lib/libquic_capi.so lib/libquicst_jni.so lib-pq/libquic_capi.so lib-pq/libquicst_jni.so; do
-    printf '%-32s %12s %12s\n' "$f" "$(stat -c %s "$old/$f")" "$(stat -c %s "$new/$f")"
+  for f in lib/libquicst.so lib/libquicst_jni.so lib-pq/libquicst.so lib-pq/libquicst_jni.so; do
+    # Builds saved before 0.3.0 have the C library under its old name.
+    local of=$old/$f
+    [ -e "$of" ] || of=$old/${f/libquicst.so/libquic_capi.so}
+    printf '%-32s %12s %12s\n' "$f" "$(stat -c %s "$of")" "$(stat -c %s "$new/$f")"
   done
   return $rc
 }

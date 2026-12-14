@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Writes THIRD-PARTY-LICENSES.txt: the licence texts of every crate linked into the shipped
-# libraries (libquic_capi and libquicst_jni, both TLS variants, all platforms), read from the
+# libraries (libquicst and libquicst_jni, both TLS variants, all platforms), read from the
 # crate sources Cargo.lock selects. Build tools and procedural macros are not linked, so they are
 # not listed.
 #
@@ -70,7 +70,7 @@ if missing:
 rule = "=" * 78
 out = ["Third-party software in the quicst libraries",
        "",
-       "libquic_capi and libquicst_jni are statically linked with the Rust crates below and with the",
+       "libquicst and libquicst_jni are statically linked with the Rust crates below and with the",
        "Rust standard library (MIT or Apache-2.0, https://github.com/rust-lang/rust). Some crates are",
        "used only on some platforms.",
        "quicst itself is under the MIT licence in LICENSE.",

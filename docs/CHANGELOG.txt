@@ -5,6 +5,11 @@ Unreleased
 ----------
 
 Changed
+  - The C library is now called quicst: libquicst.so (Linux), libquicst.dylib (macOS, install name
+    @rpath/libquicst.dylib), quicst.dll with quicst.lib (Windows), and libquicst.a for static
+    linking on Linux and macOS. It was libquic_capi / quic_capi. Link with -lquicst, or
+    find_library(... NAMES quicst quic_capi) to accept both. The header (quicst.h), the symbols and
+    libquicst_jni are unchanged; the Cargo package is still quic-capi.
   - rind replaces ring (default libraries) and aws-lc-rs (-pq libraries) for all cryptography,
     through rind-rustls for TLS. -pq libraries offer the same groups as before. Know before you deploy it: rind is below 1.0, was written with AI
     coding agents, has had no third-party audit and is not FIPS 140-3 validated.

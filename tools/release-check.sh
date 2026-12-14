@@ -50,7 +50,7 @@ QUICST_FEATURES=post-quantum tools/capi-test.sh
 step "the library reports $VERSION"
 cargo build -p quic-capi --locked >/dev/null
 printf '#include <stdio.h>\n#include "quicst.h"\nint main(void){puts(qs_version());return 0;}\n' > "${TMPDIR:-/tmp}/qv.c"
-cc -I crates/quic-capi/include "${TMPDIR:-/tmp}/qv.c" -L target/debug -lquic_capi -Wl,-rpath,"$ROOT/target/debug" -o "${TMPDIR:-/tmp}/qv"
+cc -I crates/quic-capi/include "${TMPDIR:-/tmp}/qv.c" -L target/debug -lquicst -Wl,-rpath,"$ROOT/target/debug" -o "${TMPDIR:-/tmp}/qv"
 got=$("${TMPDIR:-/tmp}/qv"); rm -f "${TMPDIR:-/tmp}/qv" "${TMPDIR:-/tmp}/qv.c"
 [ "$got" = "$VERSION" ] || { echo "qs_version() is $got" >&2; exit 1; }
 

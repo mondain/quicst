@@ -14,7 +14,7 @@ WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
 
 cargo build --release --manifest-path "$ROOT/Cargo.toml" -p quic-capi -p quic-jni
 c++ -std=c++17 -Wall -Wextra -Werror -I"$ROOT/crates/quic-capi/include" \
-  "$ROOT/examples/jni_echo_client.cpp" -L"$ROOT/target/release" -lquic_capi \
+  "$ROOT/examples/jni_echo_client.cpp" -L"$ROOT/target/release" -lquicst \
   -Wl,-rpath,"$ROOT/target/release" -o "$WORK/jni_echo_client"
 QUICST_DIR=$ROOT bash "$RELAY/scripts/build-quicst-native-library.sh" >/dev/null
 

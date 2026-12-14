@@ -13,7 +13,7 @@ Pre-releases: v0.2.0-rc.1. There are no per-crate versions: the crates are not s
 
 The public surfaces, in the order consumers feel a break:
 
-  a. The C API: crates/quic-capi/include/quicst.h and the symbols of libquic_capi. This is what
+  a. The C API: crates/quic-capi/include/quicst.h and the symbols of libquicst. This is what
      libmoq (moq5), moqxr and any other native embedder compile and link against.
   b. The JNI library libquicst_jni and its Java contract: the native method names and signatures
      the relay declares in org.red5.server.net.quicst.QuicstServer and QuicstClient (JNI binds by
@@ -100,7 +100,7 @@ Until 1.0, MINOR is the breaking-change number and PATCH is everything compatibl
      workflow by hand with platforms=all (or macos, windows, linux+macos) when a release should carry
      them; download the merged artifact quicst-native-all (it holds both the default and
      the -pq directories) and attach it to the GitHub release as a draft. Smoke-test one
-     artifact (load libquic_capi, run tools/capi-test.sh against it, or run the relay with it)
+     artifact (load libquicst, run tools/capi-test.sh against it, or run the relay with it)
      before publishing.
   6. Publish the release. Bump main to the next development version only when the next change
      needs it (a PATCH bump is not needed between releases).

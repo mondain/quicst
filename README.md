@@ -44,12 +44,22 @@ quicst carries WebTransport over HTTP/3, as a server and a client, in Rust (`cra
 
 ```bash
 cargo test --workspace                 # build and test (Rust 1.91 or newer)
-cargo build --release -p quic-capi     # C library: target/release/libquic_capi.{so,a}
+cargo build --release -p quic-capi     # C library: target/release/libquicst.{so,a}
 cargo build --release -p quic-jni      # Java library: target/release/libquicst_jni.so
 tools/capi-test.sh                     # C client and server smoke test
 ```
 
 The C header is `crates/quic-capi/include/quicst.h`.
+
+The C library is `quicst`, built by the `quic-capi` package (link with `-lquicst`). Its files by platform:
+
+| Platform | C library | Java (JNI) library |
+|---|---|---|
+| Linux | `libquicst.so` (static: `libquicst.a`) | `libquicst_jni.so` |
+| macOS | `libquicst.dylib` (static: `libquicst.a`) | `libquicst_jni.dylib` |
+| Windows | `quicst.dll`, linked through `quicst.lib` | `quicst_jni.dll` |
+
+Up to 0.2.1 the C library was `libquic_capi` / `quic_capi`. On Windows, a source build leaves the import library as `target/release/quicst.dll.lib` (its `quicst.lib` is the static library); the release packages ship the import library as `quicst.lib`.
 
 ## Architecture
 
@@ -108,7 +118,7 @@ quicst is a selectable QUIC backend in libmoq (`moq5`), moqxr and the red5 MoQ r
 - moqxr: `-DOPENMOQ_LIBMOQ_ENABLE_QUICST=ON -DOPENMOQ_QUICST_ROOT=<this checkout>` with `OPENMOQ_USE_LIBMOQ_PUBLISHER=ON`, then `--libmoq-backend quicst`. With `-DOPENMOQ_ENABLE_PICOQUIC=OFF` moqxr builds with no picoquic at all (only the libmoq route is usable then). Verified end to end through the moqx relay on draft 16: a moqxr publisher and a libmoq receiver, both on quicst, delivered the catalog and 142 of 143 media objects (imquic accepted SETUP and the announce, but its catalog flow did not reach the receiver).
 - The facade reports per-stream commit and close, resets reliably when the peer supports RESET_STREAM_AT, schedules streams by send-queue state (`CAP_STREAM_DRAINED`) and answers `moq_quicst_managed_poll_flush()` (nothing local left unacknowledged). Gaps: the listener has no WebTransport, and the service endpoint (`moq_endpoint`) is client-only, so the listener is reachable only through the adapter API.
 - Java relay: verified with `QuicstUnifiedMoqServer` serving a moqxr publisher and a libmoq receiver, both on quicst, on draft 16: the catalog and all 143 media objects were delivered. Repeated after the stream-drain work with `--paced --loop` on the publisher (six runs, a fresh relay each, drain capability on and off): the receiver counted 603 CMAF objects every time. A plain run without `--paced` is a race between the receiver's subscription and a two-second file, so its count varies.
-- Native libraries for the relay and other embedders: `.github/workflows/native.yml` builds `libquicst_jni` and `libquic_capi` per platform (by default Linux x86_64 and arm64 only, in an Ubuntu 22.04 container so they need glibc 2.34 at most; macOS and Windows build only on demand, from a manual run with the `platforms` input set to `macos`, `windows`, `linux+macos` or `all`, and a failure there does not fail the run because they use the portable UDP fallback and have not been run) and uploads them as artifacts laid out as `native/<os>-<arch>/<file>`, plus one merged artifact `quicst-native-all`. Each platform is built twice, the default and the post-quantum variant (staged under `native/<os>-<arch>-pq/`; see Post-quantum TLS below), and on Linux the C test runs against each. Nothing is committed. In the relay, `mvn -Pquicst package` builds the library with cargo and bundles it into the jar, and `mvn -Pquicst -Dquicst.build.skip=true package` bundles libraries already staged under `quicst-jni/build/native` (for example an unpacked CI artifact). `tools/relay-integration.sh` builds this checkout, a C client (`examples/jni_echo_client.cpp`) and the library, and runs the relay's `QuicstServerIntegrationTest` (stream and datagram echo, session details, certificate reload, shutdown with a live session) against them.
+- Native libraries for the relay and other embedders: `.github/workflows/native.yml` builds `libquicst_jni` and the C library `libquicst` per platform (by default Linux x86_64 and arm64 only, in an Ubuntu 22.04 container so they need glibc 2.34 at most; macOS and Windows build only on demand, from a manual run with the `platforms` input set to `macos`, `windows`, `linux+macos` or `all`, and a failure there does not fail the run because they use the portable UDP fallback and have not been run) and uploads them as artifacts laid out as `native/<os>-<arch>/<file>`, plus one merged artifact `quicst-native-all`. Each platform is built twice, the default and the post-quantum variant (staged under `native/<os>-<arch>-pq/`; see Post-quantum TLS below), and on Linux the C test runs against each. Nothing is committed. In the relay, `mvn -Pquicst package` builds the library with cargo and bundles it into the jar, and `mvn -Pquicst -Dquicst.build.skip=true package` bundles libraries already staged under `quicst-jni/build/native` (for example an unpacked CI artifact). `tools/relay-integration.sh` builds this checkout, a C client (`examples/jni_echo_client.cpp`) and the library, and runs the relay's `QuicstServerIntegrationTest` (stream and datagram echo, session details, certificate reload, shutdown with a live session) against them.
 
 ## Post-quantum TLS
 

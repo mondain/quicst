@@ -1,6 +1,6 @@
 Third-party software in the quicst libraries
 
-libquic_capi and libquicst_jni are statically linked with the Rust crates below and with the
+libquicst and libquicst_jni are statically linked with the Rust crates below and with the
 Rust standard library (MIT or Apache-2.0, https://github.com/rust-lang/rust). Some crates are
 used only on some platforms.
 quicst itself is under the MIT licence in LICENSE.

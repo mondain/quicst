@@ -8,6 +8,9 @@ rust-version.workspace = true
 publish = false
 
 [lib]
+# The library is "quicst" (libquicst.so, libquicst.dylib, quicst.dll); the package keeps the
+# workspace's quic-* naming.
+name = "quicst"
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]

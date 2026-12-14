@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JObjectArray, JString, JValue};
 use jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jint, jlong, jlongArray};
 use jni::{JNIEnv, JavaVM};
-use quic_capi::*;
+use quicst::*;
 
 const READ_BUF: usize = 64 * 1024;
 const CWIN_LOW: u64 = 8192;
