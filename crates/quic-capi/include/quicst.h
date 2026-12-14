@@ -123,7 +123,7 @@ typedef struct qs_conn_stats {
  * caller built against an older header is safe); a zeroed struct gets everything. */
 
 const char *qs_version(void);
-/* The TLS provider the library was built with: "ring", or "aws-lc-rs+mlkem" when the hybrid
+/* The TLS provider the library was built with: "aws-lc-rs", or "aws-lc-rs+mlkem" when the hybrid
  * post-quantum key exchange X25519MLKEM768 is offered (cargo feature `post-quantum`). */
 const char *qs_tls_provider(void);
 

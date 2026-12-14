@@ -111,7 +111,7 @@ impl Net {
 
     #[allow(deprecated)]
     fn connect(&mut self, alpn: &str, wt: Option<Session>) -> usize {
-        let p = Arc::new(rustls::crypto::ring::default_provider());
+        let p = quic_proto::default_provider();
         let mut tls = rustls::ClientConfig::builder_with_provider(p)
             .with_protocol_versions(&[&rustls::version::TLS13])
             .unwrap()

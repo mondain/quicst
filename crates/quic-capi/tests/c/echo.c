@@ -84,7 +84,8 @@ int main(int argc, char **argv) {
             CHECK(qs_conn_alpn(cli, cconn, alpn, sizeof alpn) == 6 && strcmp(alpn, "moq-00") == 0);
             char kx[32];
             CHECK(qs_conn_kx_group(cli, cconn, kx, sizeof kx) > 0);
-            if (strcmp(qs_tls_provider(), "ring") != 0)
+            CHECK(strcmp(qs_tls_provider(), "aws-lc-rs") == 0 || strcmp(qs_tls_provider(), "aws-lc-rs+mlkem") == 0);
+            if (strcmp(qs_tls_provider(), "aws-lc-rs+mlkem") == 0)
                 CHECK(strcmp(kx, "X25519MLKEM768") == 0);
             else
                 CHECK(strcmp(kx, "X25519MLKEM768") != 0);

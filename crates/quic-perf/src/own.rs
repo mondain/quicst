@@ -5,6 +5,7 @@
 
 use crate::{CHUNK, ClientConfig, Report, ZEROS};
 use quic_harness::certs::Identity;
+use quic_proto::default_provider;
 use quic_proto::{Config, Dir, Endpoint, Event, Handle};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::CryptoProvider;
@@ -15,19 +16,6 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::thread::sleep;
 use std::time::{Duration, Instant as Wall};
-
-#[cfg(not(feature = "post-quantum"))]
-#[allow(deprecated)]
-fn provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
-}
-
-/// aws-lc-rs: offers the hybrid post-quantum group X25519MLKEM768 first.
-#[cfg(feature = "post-quantum")]
-#[allow(deprecated)]
-fn provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
-}
 
 #[derive(Debug)]
 struct AcceptAny(Arc<CryptoProvider>);
@@ -116,7 +104,7 @@ pub struct ServerStats {
 /// (`SO_REUSEPORT`, steered by connection ID) when `workers` is above 1.
 pub fn run_server(bind: SocketAddr, verbose: bool, workers: usize) -> Result<(), String> {
     let id = Identity::self_signed(&["localhost"]).map_err(|e| e.to_string())?;
-    let mut tls = rustls::ServerConfig::builder_with_provider(provider())
+    let mut tls = rustls::ServerConfig::builder_with_provider(default_provider())
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(|e| e.to_string())?
         .with_no_client_auth()
@@ -346,7 +334,7 @@ struct Flight {
 
 /// Run the client workload on our engine.
 pub fn run_client(cfg: ClientConfig) -> Result<Report, String> {
-    let provider = provider();
+    let provider = default_provider();
     let mut tls = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(|e| e.to_string())?
@@ -533,7 +521,7 @@ pub fn run_idle(
     streams_per_conn: usize,
     hold: Duration,
 ) -> Result<(), String> {
-    let provider = provider();
+    let provider = default_provider();
     let mut tls = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(|e| e.to_string())?
