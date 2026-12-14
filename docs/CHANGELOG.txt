@@ -9,7 +9,10 @@ Changed
     still offers only X25519, secp256r1 and secp384r1; -pq libraries are as before.
   - qs_tls_provider() returns "aws-lc-rs" where it returned "ring".
   - The default build now also advertises ECDSA P-521 in signature_algorithms.
-  - The default libraries are larger.
+  - The default libraries are larger, and an idle connection takes about 1.2 KB more memory.
+  - aws-lc's CPU jitter entropy source is turned off (AWS_LC_SYS_NO_JITTER_ENTROPY=1 in
+    .cargo/config.toml): it cost about 34 ms per process, in the earlier -pq libraries too.
+    Builds run from outside the checkout need to set the variable.
   - Building from source now always needs a C toolchain and cmake (Windows may also need NASM).
 
 0.2.1 (2026-12-13)

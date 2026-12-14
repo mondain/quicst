@@ -1,0 +1,6 @@
+[env]
+# aws-lc-sys: leave out the CPU jitter entropy source. It seeds from CPU timing noise, which costs
+# about 34 ms on the first random number of every process. Randomness then comes from the operating
+# system, as it did with ring. Builds of these crates from outside this checkout need to set the
+# same variable.
+AWS_LC_SYS_NO_JITTER_ENTROPY = "1"

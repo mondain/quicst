@@ -10,6 +10,12 @@ WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
 # QUICST_FEATURES=post-quantum builds (and tests) the aws-lc-rs / X25519MLKEM768 variant.
 cargo build -p quic-capi ${QUICST_FEATURES:+--features "$QUICST_FEATURES"} --manifest-path "$ROOT/Cargo.toml" >/dev/null
 LIBDIR=$ROOT/target/debug
+# aws-lc's CPU jitter entropy costs about 34 ms on the first random number of every process.
+# .cargo/config.toml turns it off; fail if a build got it back.
+if command -v nm >/dev/null && nm "$LIBDIR/libquic_capi.so" 2>/dev/null | grep -qi ' jent_'; then
+  echo "FAIL libquic_capi contains CPU jitter entropy (AWS_LC_SYS_NO_JITTER_ENTROPY not applied)" >&2
+  exit 1
+fi
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 \
   -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost" -addext "basicConstraints=critical,CA:FALSE" \
   -keyout "$WORK/key.pem" -out "$WORK/cert.pem" 2>/dev/null
