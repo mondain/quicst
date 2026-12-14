@@ -614,12 +614,12 @@ dependencies = [
 name = "quic-capi"
 version = "0.2.1"
 dependencies = [
- "aws-lc-rs",
  "quic-driver",
  "quic-harness",
  "quic-proto",
  "quic-udp",
  "quic-wt",
+ "rind",
  "rustls",
 ]
 

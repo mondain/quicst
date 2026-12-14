@@ -62,7 +62,7 @@ jobs:
     steps:
       - name: Tools for the Linux container
         if: matrix.container != ''
-        run: apt-get update -qq && apt-get install -y -qq curl build-essential cmake ca-certificates git binutils
+        run: apt-get update -qq && apt-get install -y -qq curl build-essential ca-certificates git binutils
       - uses: actions/checkout@v5
       - name: Rust toolchain
         run: |

@@ -8,8 +8,6 @@
 # builds are skipped (-Dexec.skip=true), so nothing under the relay's tracked files changes.
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-# Cargo reads .cargo/config.toml only from inside the checkout; this script may run from anywhere.
-export AWS_LC_SYS_NO_JITTER_ENTROPY=${AWS_LC_SYS_NO_JITTER_ENTROPY:-1}
 RELAY=${1:-$ROOT/../../github-red5pro/red5-moq-relay}
 [ -f "$RELAY/pom.xml" ] || { echo "relay not found at $RELAY" >&2; exit 2; }
 WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT

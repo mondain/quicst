@@ -8,10 +8,10 @@
 //! Connections are named by non-zero 64-bit ids, never by pointers.
 #![allow(clippy::missing_safety_doc)]
 
-use aws_lc_rs::aead;
 use quic_driver::Driver;
 use quic_proto::default_provider;
 use quic_proto::{Config, Dir, Endpoint, Event, Handle, Instant, SharedBytes, StreamError};
+use rind::{aead, rand};
 use rustls::RootCertStore;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::CryptoProvider;
@@ -234,14 +234,14 @@ impl ServerCertVerifier for AcceptAny {
     }
 }
 
-/// The TLS provider this library was built with: "aws-lc-rs", or "aws-lc-rs+mlkem"
+/// The TLS provider this library was built with: "rind", or "rind+mlkem"
 /// when the hybrid post-quantum key exchange is offered.
 #[unsafe(no_mangle)]
 pub extern "C" fn qs_tls_provider() -> *const c_char {
     #[cfg(feature = "post-quantum")]
-    return c"aws-lc-rs+mlkem".as_ptr();
+    return c"rind+mlkem".as_ptr();
     #[cfg(not(feature = "post-quantum"))]
-    return c"aws-lc-rs".as_ptr();
+    return c"rind".as_ptr();
 }
 
 unsafe fn cstr<'a>(p: *const c_char) -> Option<&'a str> {
@@ -296,16 +296,14 @@ fn ca_roots(path: Option<&str>) -> Result<RootCertStore, String> {
 /// and work across nodes sharing the key.
 #[derive(Debug)]
 struct KeyedTicketer {
-    key: aead::LessSafeKey,
+    key: aead::Key,
 }
 
 impl KeyedTicketer {
     fn new(key: &[u8]) -> Result<Self, String> {
-        let k = aead::UnboundKey::new(&aead::CHACHA20_POLY1305, key)
+        let key = aead::Key::new(&aead::CHACHA20_POLY1305, key)
             .map_err(|_| "ticket key must be 32 bytes".to_string())?;
-        Ok(Self {
-            key: aead::LessSafeKey::new(k),
-        })
+        Ok(Self { key })
     }
 }
 
@@ -317,17 +315,12 @@ impl rustls::server::ProducesTickets for KeyedTicketer {
         6 * 60 * 60
     }
     fn encrypt(&self, plain: &[u8]) -> Option<Vec<u8>> {
-        use aws_lc_rs::rand::SecureRandom;
         let mut nonce = [0u8; 12];
-        aws_lc_rs::rand::SystemRandom::new().fill(&mut nonce).ok()?;
+        rand::fill(&mut nonce).ok()?;
         let mut out = nonce.to_vec();
         let mut body = plain.to_vec();
         self.key
-            .seal_in_place_append_tag(
-                aead::Nonce::assume_unique_for_key(nonce),
-                aead::Aad::empty(),
-                &mut body,
-            )
+            .seal_in_place_append_tag(aead::Nonce::assume_unique_for_key(nonce), &[], &mut body)
             .ok()?;
         out.extend_from_slice(&body);
         Some(out)
@@ -341,8 +334,8 @@ impl rustls::server::ProducesTickets for KeyedTicketer {
         let plain = self
             .key
             .open_in_place(
-                aead::Nonce::try_assume_unique_for_key(nonce).ok()?,
-                aead::Aad::empty(),
+                aead::Nonce::assume_unique_for_key(nonce.try_into().ok()?),
+                &[],
                 &mut body,
             )
             .ok()?;

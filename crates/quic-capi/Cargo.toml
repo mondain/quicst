@@ -15,8 +15,8 @@ quic-wt = { path = "../quic-wt" }
 quic-driver = { path = "../quic-driver" }
 quic-proto = { path = "../quic-proto" }
 quic-udp = { path = "../quic-udp" }
-aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys"] }
-rustls = { version = "0.23.47", default-features = false, features = ["std", "aws_lc_rs"] }
+rind = { version = "0.5", default-features = false }
+rustls = { version = "0.23.47", default-features = false, features = ["std"] }
 
 [features]
 # Offer the hybrid post-quantum group X25519MLKEM768, preferred (see quic-proto).
@@ -24,4 +24,4 @@ post-quantum = ["quic-proto/post-quantum"]
 
 [dev-dependencies]
 quic-harness = { path = "../quic-harness" }
-rustls = { version = "0.23.47", default-features = false, features = ["std", "aws_lc_rs"] }
+rustls = { version = "0.23.47", default-features = false, features = ["std"] }
