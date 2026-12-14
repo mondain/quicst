@@ -1,6 +1,6 @@
 [package]
 name = "quic-crypto"
-version = "0.2.1"
+version = "0.3.0"
 description = "QUIC packet protection (RFC 9001): initial secrets, AEAD, header protection, key update, retry integrity."
 edition.workspace = true
 license.workspace = true
@@ -8,4 +8,4 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-ring = "0.17.14"
+rind = { version = "0.5", default-features = false }

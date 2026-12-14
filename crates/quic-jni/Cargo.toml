@@ -1,6 +1,6 @@
 [package]
 name = "quic-jni"
-version = "0.2.1"
+version = "0.3.0"
 description = "JNI bridge exposing the quicst QUIC server to the red5 MoQ relay (native MoQ over QUIC)"
 edition.workspace = true
 license.workspace = true

@@ -1,6 +1,6 @@
 //! web-transport-quinn's client against the quicst C API server.
 
-use quic_capi::*;
+use quicst::*;
 use rustls::pki_types::CertificateDer;
 use std::ffi::{CStr, CString, c_char};
 use std::sync::mpsc;

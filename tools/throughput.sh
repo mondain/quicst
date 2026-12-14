@@ -9,6 +9,10 @@
 # Single host, so client and server compete for CPU; the figures compare stacks under identical
 # conditions, they are not network throughput. Set RUNS (default 3) and MB (default 200).
 set -u
+# Like for like: our engine and kuic run the same congestion controller (kuic has no NewReno, so
+# CUBIC unless QUIC_PERF_CC says bbr), and both use GSO and GRO. QUIC_PERF_MAX_SEGS=1 turns GSO off
+# for those two; picoquic, msquic and mvfstr ignore it, so they are left out of such a run.
+export QUIC_PERF_CC=${QUIC_PERF_CC:-cubic}
 PQ=${1:?picoquicdemo}; PQCERT=${2:?certs}; MQ=${3:?secnetperf}; MQLIB=${4:?msquic lib dir}
 ROOT=$(cd "$(dirname "$0")/.." && pwd); BIN=$ROOT/target/release/quic-perf
 RUNS=${RUNS:-3}; MB=${MB:-200}; BYTES=$((MB*1000000)); B=${BASE_PORT:-4900}
@@ -36,9 +40,12 @@ run() { # client dir port -> command line
 }
 median() { printf '%s\n' "$@" | sort -n | awk '{a[NR]=$1} END {print a[int((NR+1)/2)]}'; }
 
+STACKS="own kuic picoquic msquic"; OFFLOAD=on
+if [ "${QUIC_PERF_MAX_SEGS:-}" = 1 ]; then STACKS="own kuic"; OFFLOAD=off; fi
+echo "GSO $OFFLOAD, congestion control of own and kuic: $QUIC_PERF_CC"
 printf '%-9s -> %-9s %14s %14s\n' client server "down Mbit/s" "up Mbit/s"
-for c in own kuic picoquic msquic; do
-  for s in own kuic picoquic msquic; do
+for c in $STACKS; do
+  for s in $STACKS; do
     row=""
     for d in down up; do
       vals=()

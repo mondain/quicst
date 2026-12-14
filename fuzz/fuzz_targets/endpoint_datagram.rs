@@ -12,7 +12,7 @@ fn tls() -> Arc<rustls::ServerConfig> {
     static T: OnceLock<Arc<rustls::ServerConfig>> = OnceLock::new();
     T.get_or_init(|| {
         let id = Identity::self_signed(&["localhost"]).unwrap();
-        let p = Arc::new(rustls::crypto::ring::default_provider());
+        let p = quic_proto::default_provider();
         let mut s = rustls::ServerConfig::builder_with_provider(p)
             .with_protocol_versions(&[&rustls::version::TLS13])
             .unwrap()

@@ -1,6 +1,6 @@
 [package]
 name = "quic-capi"
-version = "0.2.1"
+version = "0.3.0"
 description = "C API for the quicst QUIC engine: polling, no callbacks, with an optional built-in UDP driver"
 edition.workspace = true
 license.workspace = true
@@ -8,6 +8,9 @@ rust-version.workspace = true
 publish = false
 
 [lib]
+# The library is "quicst" (libquicst.so, libquicst.dylib, quicst.dll); the package keeps the
+# workspace's quic-* naming.
+name = "quicst"
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
@@ -15,14 +18,13 @@ quic-wt = { path = "../quic-wt" }
 quic-driver = { path = "../quic-driver" }
 quic-proto = { path = "../quic-proto" }
 quic-udp = { path = "../quic-udp" }
-ring = "0.17.14"
-rustls = { version = "0.23.47", default-features = false, features = ["std", "ring"] }
+rind = { version = "0.5", default-features = false }
+rustls = { version = "0.23.47", default-features = false, features = ["std"] }
 
 [features]
-# TLS through aws-lc-rs instead of ring, which brings the hybrid post-quantum group
-# X25519MLKEM768 (offered first). ring's rustls provider has no post-quantum key exchange.
-post-quantum = ["rustls/aws-lc-rs", "rustls/prefer-post-quantum"]
+# Offer the hybrid post-quantum group X25519MLKEM768, preferred (see quic-proto).
+post-quantum = ["quic-proto/post-quantum"]
 
 [dev-dependencies]
 quic-harness = { path = "../quic-harness" }
-rustls = { version = "0.23.47", default-features = false, features = ["std", "ring"] }
+rustls = { version = "0.23.47", default-features = false, features = ["std"] }

@@ -1,10 +1,10 @@
 name: Native libraries
 # Builds the JNI library (libquicst_jni, loaded by the Java relay) and the C library
-# (libquic_capi, used by libmoq and moqxr) for each platform and uploads them as artifacts.
+# (libquicst, used by libmoq and moqxr) for each platform and uploads them as artifacts.
 # Nothing is committed: the relay or a release job downloads the artifacts. The layout matches
 # what the relay's NativeLibraryLoader looks for: native/<os>-<arch>/<library file>.
-# Each platform is built twice: the default (TLS on ring) and the post-quantum variant (cargo
-# feature post-quantum: aws-lc-rs, hybrid X25519MLKEM768), staged under native/<os>-<arch>-pq/.
+# Each platform is built twice: the default (classical key exchange) and the post-quantum variant (cargo
+# feature post-quantum: hybrid X25519MLKEM768 first), staged under native/<os>-<arch>-pq/.
 # Both have the same C ABI and JNI exports; qs_tls_provider() tells them apart.
 # Only Linux (x86_64 and arm64) builds by default, on push, pull request and manual runs. macOS and
 # Windows build on demand only: start the workflow by hand (Actions, "Run workflow") and set
@@ -38,10 +38,10 @@ jobs:
           if not sel or not sel <= {"linux", "macos", "windows"}:
               raise SystemExit(f"unknown platforms '{wanted}': use linux, macos, windows, a plus-separated mix, or all")
           known = [
-              ("linux", dict(platform="linux-x86_64", os="ubuntu-24.04", container="ubuntu:22.04", experimental=False, jni="libquicst_jni.so", capi="libquic_capi.so")),
-              ("linux", dict(platform="linux-arm64", os="ubuntu-24.04-arm", container="ubuntu:22.04", experimental=False, jni="libquicst_jni.so", capi="libquic_capi.so")),
-              ("macos", dict(platform="macos-arm64", os="macos-15", container="", experimental=True, jni="libquicst_jni.dylib", capi="libquic_capi.dylib")),
-              ("windows", dict(platform="windows-x86_64", os="windows-2025", container="", experimental=True, jni="quicst_jni.dll", capi="quic_capi.dll")),
+              ("linux", dict(platform="linux-x86_64", os="ubuntu-24.04", container="ubuntu:22.04", experimental=False, jni="libquicst_jni.so", capi="libquicst.so")),
+              ("linux", dict(platform="linux-arm64", os="ubuntu-24.04-arm", container="ubuntu:22.04", experimental=False, jni="libquicst_jni.so", capi="libquicst.so")),
+              ("macos", dict(platform="macos-arm64", os="macos-15", container="", experimental=True, jni="libquicst_jni.dylib", capi="libquicst.dylib")),
+              ("windows", dict(platform="windows-x86_64", os="windows-2025", container="", experimental=True, jni="quicst_jni.dll", capi="quicst.dll")),
           ]
           include = [dict(e, variant=v) for v in ("classic", "pq") for fam, e in known if fam in sel]
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
@@ -62,7 +62,7 @@ jobs:
     steps:
       - name: Tools for the Linux container
         if: matrix.container != ''
-        run: apt-get update -qq && apt-get install -y -qq curl build-essential cmake ca-certificates git binutils
+        run: apt-get update -qq && apt-get install -y -qq curl build-essential ca-certificates git binutils
       - uses: actions/checkout@v5
       - name: Rust toolchain
         run: |
@@ -90,9 +90,9 @@ jobs:
           mkdir -p "$DIR" include
           cp "target/release/${{ matrix.jni }}" "target/release/${{ matrix.capi }}" "$DIR/"
           # Windows links against an import library, not the DLL itself. cargo names it
-          # quic_capi.dll.lib; linkers and CMake's find_library look for quic_capi.lib.
+          # quicst.dll.lib; linkers and CMake's find_library look for quicst.lib.
           if [[ "${{ matrix.platform }}" == windows-* ]]; then
-            cp target/release/quic_capi.dll.lib "$DIR/quic_capi.lib"
+            cp target/release/quicst.dll.lib "$DIR/quicst.lib"
           fi
           cp crates/quic-capi/include/quicst.h include/
           cp LICENSE NOTICE THIRD-PARTY-LICENSES.txt native/
@@ -100,7 +100,7 @@ jobs:
         if: startsWith(matrix.platform, 'macos')
         run: |
           DIR="native/${{ matrix.platform }}${{ matrix.variant == 'pq' && '-pq' || '' }}"
-          otool -D "$DIR/${{ matrix.capi }}" | tee /dev/stderr | grep -qx '@rpath/libquic_capi.dylib'
+          otool -D "$DIR/${{ matrix.capi }}" | tee /dev/stderr | grep -qx '@rpath/libquicst.dylib'
       - name: Report glibc requirement
         if: startsWith(matrix.platform, 'linux')
         run: objdump -T "native/${{ matrix.platform }}${{ matrix.variant == 'pq' && '-pq' || '' }}/${{ matrix.jni }}" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1

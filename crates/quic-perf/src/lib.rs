@@ -13,6 +13,7 @@
 //! `Node::drive`/`handle_datagram` round. They do no I/O and read no sockets.
 
 mod client;
+pub mod kuic_settings;
 pub mod own;
 mod server;
 

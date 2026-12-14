@@ -1,6 +1,6 @@
 # Feature matrix
 
-Last updated 2026-12-13, for quicst 0.2.1. The sections up to the upstream audit are what quicst (our own engine, `crates/quic-proto` and friends) does today. The sections after it are the upstream audit from 2026-12-11 that the project started from, with its last column rewritten to say what happened.
+Last updated 2026-12-14, for quicst 0.3.0. The sections up to the upstream audit are what quicst (our own engine, `crates/quic-proto` and friends) does today. The sections after it are the upstream audit from 2026-12-11 that the project started from, with its last column rewritten to say what happened.
 
 Claims are source-verified or covered by a named test; "not audited" means we did not look at that stack. Measured numbers live in `docs/BENCHMARKS.md` and carry its caveats (single shared host, wide error bars).
 
@@ -9,7 +9,7 @@ Claims are source-verified or covered by a named test; "not audited" means we di
 | Capability | quicst | kuic | mvfstr | Evidence or note |
 |---|---|---|---|---|
 | Sans-I/O QUIC v1 core | Yes, written from the RFCs; core forbids `unsafe` | Yes | Yes | kuic is now only a test oracle and perf peer, never in the shipped libraries |
-| TLS 1.3 | rustls; `ring` by default | rustls (rind) | aws-lc-rs or ring | |
+| TLS 1.3 | rustls; rind | rustls (rind) | aws-lc-rs or ring | |
 | Post-quantum key exchange | X25519MLKEM768 in the `post-quantum` build; see the next section | X25519MLKEM768 (negotiated with quicst, both directions) | not audited | |
 | Congestion control | NewReno (default), CUBIC, BBR (v1 state machine, ack-rate bandwidth estimate) | BBR3, CUBIC, GCC, SCReAM | BBR, CUBIC, NewReno | Choice per endpoint (`congestion_control`); BENCHMARKS "Congestion control choices". BBR on a real lossy link is unverified |
 | Pacing | Token bucket, `2 x cwnd / srtt` | yes | yes | Needed once GSO bursts were on |
@@ -40,15 +40,15 @@ Claims are source-verified or covered by a named test; "not audited" means we di
 
 | Aspect | quicst today | Evidence or note |
 |---|---|---|
-| Hybrid key exchange | X25519MLKEM768, offered first, classical fallback | cargo feature `post-quantum` (aws-lc-rs instead of `ring`); `quic-proto/tests/post_quantum.rs`, including loss of the multi-packet flights |
-| Default build | No post-quantum key exchange (`ring` has none) | |
+| Hybrid key exchange | X25519MLKEM768, offered first, classical fallback | cargo feature `post-quantum`; `quic-proto/tests/post_quantum.rs`, including loss of the multi-packet flights |
+| Default build | Classical key exchange groups only | |
 | Released libraries | `-pq` variants for all four platforms, same C ABI and JNI contract | Run only on Linux x86_64 (C tests from the release files; relay quicst tests from a CI build) |
 | Querying it | C: `qs_tls_provider()`, `qs_conn_kx_group()`. Java: not exposed | The C echo test asserts the group for each build |
 | Negotiated with kuic | X25519MLKEM768, both directions | Measured 2026-12-12 |
 | Negotiated with picoquic | X25519 (classical), both directions | picoquic has the hybrid group in its source; the build tested here did not negotiate it |
 | Negotiated with msquic | secp384r1 (classical), both directions | The build tested here uses OpenSSL 3.0, which has no ML-KEM |
 | Certificates and signatures | Classical only (no ML-DSA) | Authentication is not post-quantum |
-| Handshake cost | about 0.65 ms against 0.4 ms for X25519 on aws-lc-rs, one more datagram each way | In-process, release, both ends (`--test post_quantum -- --ignored`) |
+| Handshake cost | about 0.33 ms against 0.27 ms for X25519 alone on rind, one more datagram each way (the default build, X25519, about 0.28 ms) | In-process, release, both ends (`--test post_quantum -- --ignored`) |
 
 ### Interop and performance (loopback, one shared host)
 

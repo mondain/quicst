@@ -14,7 +14,7 @@ use quic_wire::{
     VERSION_1, VarInt, Writer, decode_packet_number, packet_number_len, write_ack, write_long,
     write_short,
 };
-use ring::rand::{SecureRandom, SystemRandom};
+use rind::rand;
 use rustls::quic::KeyChange;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::SocketAddr;
@@ -801,19 +801,11 @@ impl Connection {
         now: Instant,
         token: Vec<u8>,
     ) -> Result<Self, rustls::Error> {
-        let rng = SystemRandom::new();
         let mut odcid = [0u8; 8];
-        rng.fill(&mut odcid).expect("system randomness");
+        rand::fill(&mut odcid).expect("system randomness");
         let odcid = ConnectionId::new(&odcid).expect("8 bytes");
-        let scid = random_cid(&rng, cfg.cid_len, cfg.cid_shard);
-        let params = encode_params(
-            &cfg,
-            &rng,
-            Side::Client,
-            &scid,
-            None,
-            &ServerOrigin::default(),
-        );
+        let scid = random_cid(cfg.cid_len, cfg.cid_shard);
+        let params = encode_params(&cfg, Side::Client, &scid, None, &ServerOrigin::default());
         let tls = Tls::client(tls, server_name, params)?;
         let mut c = Self::build(Side::Client, cfg, tls, scid, odcid, odcid, now);
         c.token = token;
@@ -849,22 +841,21 @@ impl Connection {
         if h.packet_type != PacketType::Initial || h.dcid.len() < 8 {
             return Err(AcceptError::NotInitial);
         }
-        let rng = SystemRandom::new();
-        let scid = random_cid(&rng, cfg.cid_len, cfg.cid_shard);
+        let scid = random_cid(cfg.cid_len, cfg.cid_shard);
         // A preferred address comes with its own connection ID (sequence 1) and reset token.
         let pref = cfg.preferred_address.map(|a| {
-            let cid = random_cid(&rng, cfg.cid_len, cfg.cid_shard);
+            let cid = random_cid(cfg.cid_len, cfg.cid_shard);
             let token = origin.reset_key.map_or_else(
                 || {
                     let mut t = [0u8; 16];
-                    rng.fill(&mut t).expect("system randomness");
+                    rand::fill(&mut t).expect("system randomness");
                     t
                 },
                 |k| reset_token(&k, cid.as_slice()),
             );
             (a, cid, token)
         });
-        let params = encode_params(&cfg, &rng, Side::Server, &scid, pref, &{
+        let params = encode_params(&cfg, Side::Server, &scid, pref, &{
             let mut o = origin;
             // Without a Retry the original destination ID is the one in this Initial; with one,
             // this Initial's destination ID is the Retry's source ID.
@@ -925,7 +916,7 @@ impl Connection {
             peer_reset_token: None,
             reset_key: {
                 let mut k = [0u8; 32];
-                SystemRandom::new().fill(&mut k).expect("system randomness");
+                rand::fill(&mut k).expect("system randomness");
                 k
             },
             local_cids: vec![LocalCid { seq: 0, cid: scid }],
@@ -2524,9 +2515,8 @@ impl Connection {
         let limit = peer
             .effective_active_connection_id_limit()
             .min(self.cfg.active_cid_limit.max(2));
-        let rng = SystemRandom::new();
         while (self.local_cids.len() as u64) < limit {
-            let cid = random_cid(&rng, self.cfg.cid_len, self.cfg.cid_shard);
+            let cid = random_cid(self.cfg.cid_len, self.cfg.cid_shard);
             let seq = self.next_cid_seq;
             self.next_cid_seq += 1;
             self.local_cids.push(LocalCid { seq, cid });
@@ -2633,9 +2623,7 @@ impl Connection {
 
     fn start_path_probe(&mut self, now: Instant, recv: u64) {
         let mut challenge = [0u8; 8];
-        SystemRandom::new()
-            .fill(&mut challenge)
-            .expect("system randomness");
+        rand::fill(&mut challenge).expect("system randomness");
         let pto = self.recovery.pto_duration();
         self.path_probe = Some(PathProbe {
             challenge,
@@ -3533,7 +3521,7 @@ impl Connection {
     fn maybe_skip_pn(&mut self, pn: u64) -> u64 {
         let gap = || {
             let mut b = [0u8; 2];
-            let _ = SystemRandom::new().fill(&mut b);
+            let _ = rand::fill(&mut b);
             64 + u64::from(u16::from_be_bytes(b)) % 960
         };
         if self.skip_pn_at == 0 {
@@ -4070,10 +4058,10 @@ pub enum StreamError {
     Reset,
 }
 
-pub(crate) fn random_cid(rng: &SystemRandom, len: usize, shard: Option<u8>) -> ConnectionId {
+pub(crate) fn random_cid(len: usize, shard: Option<u8>) -> ConnectionId {
     let mut b = [0u8; 20];
     let len = len.clamp(4, 20);
-    rng.fill(&mut b[..len]).expect("system randomness");
+    rand::fill(&mut b[..len]).expect("system randomness");
     if let Some(s) = shard {
         b[0] = s;
     }
@@ -4083,8 +4071,8 @@ pub(crate) fn random_cid(rng: &SystemRandom, len: usize, shard: Option<u8>) -> C
 /// The stateless reset token for `cid` under `key` (RFC 9000 section 10.3.2): a keyed hash, so
 /// an endpoint that lost all state can still recompute it.
 pub(crate) fn reset_token(key: &[u8; 32], cid: &[u8]) -> [u8; 16] {
-    let k = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key);
-    let tag = ring::hmac::sign(&k, cid);
+    let k = rind::hmac::Key::new(&rind::hmac::HMAC_SHA256, key);
+    let tag = rind::hmac::sign(&k, cid);
     let mut out = [0u8; 16];
     out.copy_from_slice(&tag.as_ref()[..16]);
     out
@@ -4105,7 +4093,6 @@ pub struct ServerOrigin {
 
 fn encode_params(
     cfg: &Config,
-    rng: &SystemRandom,
     side: Side,
     scid: &ConnectionId,
     pref: Option<(SocketAddr, ConnectionId, [u8; 16])>,
@@ -4131,7 +4118,7 @@ fn encode_params(
         let token = origin.reset_key.map_or_else(
             || {
                 let mut t = [0u8; 16];
-                rng.fill(&mut t).expect("system randomness");
+                rand::fill(&mut t).expect("system randomness");
                 t
             },
             |k| reset_token(&k, scid.as_slice()),
@@ -4178,3 +4165,18 @@ fn unpack_level(v: u64) -> (usize, u64) {
 
 #[allow(dead_code)]
 const _: u64 = NO_ERROR;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Computed independently (HMAC-SHA256): a node on another crypto library must get the same
+    /// token from the same secret, or a rolling upgrade breaks stateless reset.
+    #[test]
+    fn reset_tokens_do_not_depend_on_the_crypto_library() {
+        assert_eq!(
+            reset_token(&[0x11; 32], &[1, 2, 3, 4, 5, 6, 7, 8]),
+            0x250a8578172bf9cdcfe1d3eccd2fab1a_u128.to_be_bytes()
+        );
+    }
+}

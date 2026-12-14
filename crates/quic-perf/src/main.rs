@@ -1,18 +1,17 @@
 //! `quic-perf`: a perf-protocol (ALPN `perf`) server and client on kuic.
 //!
-//! The UDP driver here is the plain `std` baseline and polls with a short sleep when idle, so
-//! numbers from this binary measure the baseline driver, not the QUIC core. Use it for
-//! interoperability checks first.
+//! The kuic engine runs on kuic's own socket layer (GSO, GRO), with our engine's windows and
+//! the controller `QUIC_PERF_CC` names (CUBIC when unset). `QUIC_PERF_MAX_SEGS=1` turns GSO off
+//! for either engine.
 
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::process::ExitCode;
-use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use quic_harness::certs::Identity;
 use quic_harness::tls::{self, Trust};
-use quic_harness::{Node, UdpEndpoint};
-use quic_perf::{ALPN, Client, ClientConfig, Server};
+use quic_harness::{BatchedUdpEndpoint, Node};
+use quic_perf::{ALPN, Client, ClientConfig, Server, kuic_settings};
 
 const USAGE: &str = "\
 usage:
@@ -21,11 +20,25 @@ usage:
                    [--up BYTES] [--down BYTES] (--count N | --duration SECS)
 
 --engine own runs on this project's own QUIC engine (quic-proto); kuic is the default.
+QUIC_PERF_CC=cubic|bbr picks the congestion controller (kuic: CUBIC when unset; own: NewReno,
+which kuic lacks). QUIC_PERF_MAX_SEGS=1 turns GSO off.
 quic-perf client --target HOST:PORT --idle N [--hold SECS]  opens N idle connections (own engine) and
 holds them, printing ESTABLISHED: used by tools/measure-idle.sh.
 
 BYTES accepts k/m/g suffixes (powers of 1024). The client does not verify the server
 certificate: it is a benchmark tool for throwaway servers.";
+
+fn controller() -> Option<String> {
+    std::env::var("QUIC_PERF_CC").ok()
+}
+
+/// `QUIC_PERF_MAX_SEGS`, read the same way our engine's driver reads it.
+fn max_segments() -> usize {
+    std::env::var("QUIC_PERF_MAX_SEGS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(usize::MAX)
+}
 
 fn parse_bytes(s: &str) -> Result<u64, String> {
     let (num, mult) = match s.chars().last() {
@@ -96,9 +109,10 @@ fn server(opts: &std::collections::HashMap<String, String>) -> Result<ExitCode, 
         .parse()
         .map_err(|e| format!("bad --bind: {e}"))?;
     let identity = Identity::self_signed(&["localhost"]).map_err(|e| e.to_string())?;
-    let cfg = tls::server_config(identity, &[ALPN]).map_err(|e| e.to_string())?;
-    let mut ep = UdpEndpoint::bind(bind, Node::server(cfg).map_err(|e| format!("{e:?}"))?)
-        .map_err(|e| e.to_string())?;
+    let mut cfg = tls::server_config(identity, &[ALPN]).map_err(|e| e.to_string())?;
+    kuic_settings::apply(&mut cfg.transport, controller().as_deref())?;
+    let node = Node::server(cfg).map_err(|e| format!("{e:?}"))?;
+    let mut ep = BatchedUdpEndpoint::bind(bind, node, max_segments()).map_err(|e| e.to_string())?;
     eprintln!(
         "listening on {}",
         ep.local_addr().map_err(|e| e.to_string())?
@@ -107,7 +121,7 @@ fn server(opts: &std::collections::HashMap<String, String>) -> Result<ExitCode, 
     let verbose = opts.get("verbose").is_some_and(|v| v != "0");
     let mut seen: std::collections::HashMap<_, bool> = std::collections::HashMap::new();
     loop {
-        ep.poll().map_err(|e| e.to_string())?;
+        let busy = ep.poll().map_err(|e| e.to_string())?;
         if verbose {
             for h in ep.node.handles() {
                 let failed = ep
@@ -130,8 +144,9 @@ fn server(opts: &std::collections::HashMap<String, String>) -> Result<ExitCode, 
                 }
             }
         }
-        if !server.step(&mut ep.node) {
-            sleep(Duration::from_micros(50));
+        if !server.step(&mut ep.node) && !busy {
+            ep.wait(Duration::from_millis(1))
+                .map_err(|e| e.to_string())?;
         }
     }
 }
@@ -188,7 +203,8 @@ fn client(opts: &std::collections::HashMap<String, String>) -> Result<ExitCode, 
         let r = quic_perf::own::run_client(cfg)?;
         return Ok(print_report(&r));
     }
-    let tls = tls::client_config(Trust::Insecure, &[ALPN]).map_err(|e| e.to_string())?;
+    let mut tls = tls::client_config(Trust::Insecure, &[ALPN]).map_err(|e| e.to_string())?;
+    kuic_settings::apply(&mut tls.transport, controller().as_deref())?;
     let any: SocketAddr = if remote.is_ipv4() {
         "0.0.0.0:0"
     } else {
@@ -196,8 +212,8 @@ fn client(opts: &std::collections::HashMap<String, String>) -> Result<ExitCode, 
     }
     .parse()
     .unwrap();
-    let mut ep = UdpEndpoint::bind(any, Node::client().map_err(|e| format!("{e:?}"))?)
-        .map_err(|e| e.to_string())?;
+    let node = Node::client().map_err(|e| format!("{e:?}"))?;
+    let mut ep = BatchedUdpEndpoint::bind(any, node, max_segments()).map_err(|e| e.to_string())?;
     let mut client = Client::new(cfg, tls);
 
     let hard_stop = Instant::now() + Duration::from_secs(600);
@@ -205,9 +221,10 @@ fn client(opts: &std::collections::HashMap<String, String>) -> Result<ExitCode, 
         if Instant::now() > hard_stop {
             return Err("gave up after 600s".into());
         }
-        ep.poll().map_err(|e| e.to_string())?;
-        if !client.step(&mut ep.node) {
-            sleep(Duration::from_micros(50));
+        let busy = ep.poll().map_err(|e| e.to_string())?;
+        if !client.step(&mut ep.node) && !busy {
+            ep.wait(Duration::from_millis(1))
+                .map_err(|e| e.to_string())?;
         }
     }
     // Let the CONNECTION_CLOSE leave.

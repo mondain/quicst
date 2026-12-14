@@ -17,7 +17,7 @@ quic-crypto = { path = "../crates/quic-crypto" }
 quic-proto = { path = "../crates/quic-proto" }
 quic-harness = { path = "../crates/quic-harness" }
 quic-wt = { path = "../crates/quic-wt" }
-rustls = { version = "0.23.47", default-features = false, features = ["std", "ring"] }
+rustls = { version = "0.23.47", default-features = false, features = ["std"] }
 
 [[bin]]
 name = "wire_frames"

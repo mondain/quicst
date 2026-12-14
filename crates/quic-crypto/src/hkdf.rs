@@ -1,5 +1,5 @@
 use crate::Suite;
-use ring::hkdf::{self, KeyType};
+use rind::hkdf;
 
 /// Longest secret held (SHA-512 sized), leaving room for larger hashes later.
 const MAX_SECRET: usize = 64;
@@ -14,13 +14,6 @@ pub struct Secret {
 impl core::fmt::Debug for Secret {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str("Secret(..)")
-    }
-}
-
-struct Len(usize);
-impl KeyType for Len {
-    fn len(&self) -> usize {
-        self.0
     }
 }
 
@@ -47,11 +40,7 @@ impl Secret {
 
     /// HKDF-Expand-Label (RFC 8446 section 7.1) with an empty context, into `out`.
     pub(crate) fn expand_label(&self, suite: Suite, label: &[u8], out: &mut [u8]) {
-        expand_label(
-            &hkdf::Prk::new_less_safe(suite.hkdf(), self.as_slice()),
-            label,
-            out,
-        );
+        expand_label(&hkdf::Prk::new(suite.hkdf(), self.as_slice()), label, out);
     }
 
     /// The secret for the next key phase: `HKDF-Expand-Label(secret, "quic ku", "", Hash.length)`.
@@ -78,12 +67,12 @@ pub(crate) fn expand_label(prk: &hkdf::Prk, label: &[u8], out: &mut [u8]) {
     let label_len = [(6 + label.len()) as u8];
     let ctx_len = [0u8];
     let info = [&len[..], &label_len, b"tls13 ", label, &ctx_len];
-    prk.expand(&info, Len(out.len()))
-        .expect("output length is valid for the hash")
-        .fill(out)
-        .expect("length matches");
+    prk.fill(&info, out)
+        .expect("output length is valid for the hash");
 }
 
-pub(crate) fn extract(alg: hkdf::Algorithm, salt: &[u8], ikm: &[u8]) -> hkdf::Prk {
-    hkdf::Salt::new(alg, salt).extract(ikm)
+pub(crate) fn extract(alg: &'static hkdf::Algorithm, salt: &[u8], ikm: &[u8]) -> hkdf::Prk {
+    hkdf::Salt::new(alg, salt)
+        .extract(ikm)
+        .expect("extract does not fail")
 }

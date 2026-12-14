@@ -1,6 +1,6 @@
 [package]
 name = "quic-driver"
-version = "0.2.1"
+version = "0.3.0"
 description = "Blocking UDP driver for the sans-I/O quic-proto engine: batching (GSO/GRO), pacing wakeups and timers"
 edition.workspace = true
 license.workspace = true
@@ -13,4 +13,4 @@ quic-udp = { path = "../quic-udp" }
 
 [dev-dependencies]
 quic-harness = { path = "../quic-harness" }
-rustls = { version = "0.23.47", default-features = false, features = ["std", "ring"] }
+rustls = { version = "0.23.47", default-features = false, features = ["std"] }

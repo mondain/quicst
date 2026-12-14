@@ -9,7 +9,9 @@
 #![allow(clippy::missing_safety_doc)]
 
 use quic_driver::Driver;
+use quic_proto::default_provider;
 use quic_proto::{Config, Dir, Endpoint, Event, Handle, Instant, SharedBytes, StreamError};
+use rind::{aead, rand};
 use rustls::RootCertStore;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::CryptoProvider;
@@ -232,28 +234,14 @@ impl ServerCertVerifier for AcceptAny {
     }
 }
 
-// The ring provider has no post-quantum key exchange; the `post-quantum` feature switches TLS to
-// aws-lc-rs, which offers the hybrid group X25519MLKEM768 first and falls back to classical ones.
-#[cfg(not(feature = "post-quantum"))]
-#[allow(deprecated)]
-fn provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
-}
-
-#[cfg(feature = "post-quantum")]
-#[allow(deprecated)]
-fn provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
-}
-
-/// The TLS provider this library was built with: "ring" or "aws-lc-rs+mlkem" (hybrid
-/// post-quantum key exchange offered).
+/// The TLS provider this library was built with: "rind", or "rind+mlkem"
+/// when the hybrid post-quantum key exchange is offered.
 #[unsafe(no_mangle)]
 pub extern "C" fn qs_tls_provider() -> *const c_char {
     #[cfg(feature = "post-quantum")]
-    return c"aws-lc-rs+mlkem".as_ptr();
+    return c"rind+mlkem".as_ptr();
     #[cfg(not(feature = "post-quantum"))]
-    return c"ring".as_ptr();
+    return c"rind".as_ptr();
 }
 
 unsafe fn cstr<'a>(p: *const c_char) -> Option<&'a str> {
@@ -308,16 +296,14 @@ fn ca_roots(path: Option<&str>) -> Result<RootCertStore, String> {
 /// and work across nodes sharing the key.
 #[derive(Debug)]
 struct KeyedTicketer {
-    key: ring::aead::LessSafeKey,
+    key: aead::Key,
 }
 
 impl KeyedTicketer {
     fn new(key: &[u8]) -> Result<Self, String> {
-        let k = ring::aead::UnboundKey::new(&ring::aead::CHACHA20_POLY1305, key)
+        let key = aead::Key::new(&aead::CHACHA20_POLY1305, key)
             .map_err(|_| "ticket key must be 32 bytes".to_string())?;
-        Ok(Self {
-            key: ring::aead::LessSafeKey::new(k),
-        })
+        Ok(Self { key })
     }
 }
 
@@ -329,17 +315,12 @@ impl rustls::server::ProducesTickets for KeyedTicketer {
         6 * 60 * 60
     }
     fn encrypt(&self, plain: &[u8]) -> Option<Vec<u8>> {
-        use ring::rand::SecureRandom;
         let mut nonce = [0u8; 12];
-        ring::rand::SystemRandom::new().fill(&mut nonce).ok()?;
+        rand::fill(&mut nonce).ok()?;
         let mut out = nonce.to_vec();
         let mut body = plain.to_vec();
         self.key
-            .seal_in_place_append_tag(
-                ring::aead::Nonce::assume_unique_for_key(nonce),
-                ring::aead::Aad::empty(),
-                &mut body,
-            )
+            .seal_in_place_append_tag(aead::Nonce::assume_unique_for_key(nonce), &[], &mut body)
             .ok()?;
         out.extend_from_slice(&body);
         Some(out)
@@ -353,8 +334,8 @@ impl rustls::server::ProducesTickets for KeyedTicketer {
         let plain = self
             .key
             .open_in_place(
-                ring::aead::Nonce::try_assume_unique_for_key(nonce).ok()?,
-                ring::aead::Aad::empty(),
+                aead::Nonce::assume_unique_for_key(nonce.try_into().ok()?),
+                &[],
                 &mut body,
             )
             .ok()?;
@@ -374,7 +355,7 @@ fn server_config(
         .collect::<Result<_, _>>()
         .map_err(|e| format!("{cert}: {e}"))?;
     let key = PrivateKeyDer::from_pem_file(key).map_err(|e| format!("{key}: {e}"))?;
-    let mut tls = rustls::ServerConfig::builder_with_provider(provider())
+    let mut tls = rustls::ServerConfig::builder_with_provider(default_provider())
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(|e| e.to_string())?
         .with_no_client_auth()
@@ -452,13 +433,13 @@ fn build(cfg: &QsConfig, server: bool) -> Result<QsEndpoint, String> {
             None,
         )
     } else {
-        let builder = rustls::ClientConfig::builder_with_provider(provider())
+        let builder = rustls::ClientConfig::builder_with_provider(default_provider())
             .with_protocol_versions(&[&rustls::version::TLS13])
             .map_err(|e| e.to_string())?;
         let mut tls = if cfg.insecure_skip_verify != 0 {
             builder
                 .dangerous()
-                .with_custom_certificate_verifier(Arc::new(AcceptAny(provider())))
+                .with_custom_certificate_verifier(Arc::new(AcceptAny(default_provider())))
                 .with_no_client_auth()
         } else {
             builder
@@ -1910,4 +1891,26 @@ pub unsafe extern "C" fn qs_waker_free(w: *mut QsWaker) {
             drop(unsafe { Box::from_raw(w) });
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustls::server::ProducesTickets;
+
+    /// Computed independently (ChaCha20-Poly1305, 12-byte nonce then ciphertext and tag): tickets
+    /// must survive a move to another crypto library when nodes share the key.
+    #[test]
+    fn a_ticket_sealed_elsewhere_with_the_same_key_opens() {
+        let hex = "000102030405060708090a0b3da2c496d87f51a570b9f3406fe83a36e1cd46b371cd411f3baff4670aaedcb2a3cfc5a0b5df46cb";
+        let sealed: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect();
+        let t = KeyedTicketer::new(&[0x22; 32]).unwrap();
+        assert_eq!(
+            t.decrypt(&sealed).as_deref(),
+            Some(&b"ticket from a ring build"[..])
+        );
+    }
 }

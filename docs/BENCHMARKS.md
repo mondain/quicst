@@ -4,6 +4,8 @@ Goal: compare this stack (kuic core plus candidate drivers) against msquic and p
 
 Run all stacks on the same host, compiler/profile, packet sizes, congestion controller and network impairment settings. Record pinned commit SHAs, crate versions, OS/kernel/CPU/NIC, and CPU governor/affinity.
 
+> Comparisons with `kuic` dated before the like-for-like section at the end of this file mixed a GSO driver (ours) with a non-GSO one (`kuic`'s). Use that section for `kuic`.
+
 ## Common harness
 
 - **Protocol:** draft-banks-quic-performance (ALPN `perf`), client-driven. msquic implements it as `secnetperf` (`msquic/src/perf`); picoquic implements it as quicperf. This project adds a server (and client) speaking it, so one unmodified client can drive every server, and every client can drive one server.
@@ -81,6 +83,8 @@ A third bug surfaced while building the idle-connection measurement below: after
 
 ## Idle-connection memory (lightweight gate, first measurement)
 
+> **The `kuic` figures in this section are not like for like and are superseded** by "kuic compared like for like" below: `kuic` ran here on a one-datagram-per-syscall driver, without GSO or GRO, against our batched one.
+
 Method (`tools/measure-idle.sh`): one client (`quic-perf client --engine own --idle N`) opens N connections to each server, the server process's VmRSS is read from `/proc` before and after, and the difference is divided by N. Same client, same load, same method for every server; loopback, release builds, 1000 connections, two runs.
 
 | Server | Bytes per idle connection (RSS delta / N) | Spread over 2 runs |
@@ -99,6 +103,8 @@ Read these with care:
 
 ## Re-check after the hardening pass (2026-12-11)
 
+> **The `kuic` figures in this section are not like for like and are superseded** by "kuic compared like for like" below: `kuic` ran here on a one-datagram-per-syscall driver, without GSO or GRO, against our batched one.
+
 Changes measured: handshake timeout, connection and pending-handshake caps, Initial authentication before state is created, out-of-order chunk cap, receive datagram cap, replay floor, packet-number skipping for optimistic-ACK detection, extra per-connection fields. Same scripts, same host, release builds.
 
 Throughput (`tools/throughput.sh`, 200 MB, median of 3, Mbit/s down / up): native pair **8,773 / 8,756** against 9,049 / 9,114 in the table above, 3% apart and inside the host's noise (do not read differences under about 30% as real). The other rows moved within the same noise; the full matrix is not reproduced here.
@@ -106,6 +112,8 @@ Throughput (`tools/throughput.sh`, 200 MB, median of 3, Mbit/s down / up): nativ
 Idle connection memory (`tools/measure-idle.sh 1000 0`, two runs): own 15,716 and 15,896 B, kuic 27,852 and 27,480, picoquic 18,305 and 18,485, msquic 67,297 and 66,428. Every stack read about 2 KB higher than in the first measurement above (own 13,900, picoquic 15,800), so the host baseline moved between runs and absolute numbers are not comparable across days. Within one session the order is unchanged: own is about 14% below picoquic, about 44% below kuic, about 76% below msquic. I did not isolate how much of our own increase comes from the new fields; the one regression this pass found (a flat out-of-order chunk cap that broke Retry interop under loss recovery) was caught by `tools/interop.sh` and fixed with a cap that grows with the bytes held.
 
 ## Per-stream memory, binary size, dependency count
+
+> **The `kuic` figures in this section are not like for like and are superseded** by "kuic compared like for like" below: `kuic` ran here on a one-datagram-per-syscall driver, without GSO or GRO, against our batched one.
 
 Per-stream memory (`tools/measure-idle.sh 50 100 ...`: 50 connections, 100 half-written bidirectional streams on each, so 5000 idle streams; RSS delta after the streams divided by 5000; two runs agree within 2 bytes):
 
@@ -159,6 +167,8 @@ mvfstr (`facebook/mvfst` at `24214fd9`, directory `mvfstr`, built with Rust 1.95
 The two timing methods differ (tperf measures its own 5 s window; `tools/throughput.sh` times a whole client process for a 200 MB transfer), so read the mvfstr row as a rough placement, not a tie-break at the 10% level.
 
 ## Bulk throughput matrix (2026-12-11)
+
+> **The `kuic` figures in this section are not like for like and are superseded** by "kuic compared like for like" below: `kuic` ran here on a one-datagram-per-syscall driver, without GSO or GRO, against our batched one.
 
 `tools/throughput.sh`: each client against each server, one stream, 200 MB, loopback, median of 3 runs, Mbit/s (down / up). Single host (8 cores); each side runs one connection on one thread, so these compare single-core efficiency under shared-host noise. This is the run after batched I/O, pacing, path MTU discovery and adaptive batch size (all below); our engine ceiling is 1452-byte datagrams, found by probing from 1200.
 
@@ -367,6 +377,8 @@ Not measured: a NIC rather than loopback, a real relay workload, CPU time of the
 
 ## Full re-run after sendmmsg, recvmmsg, SO_REUSEPORT, drain events, post-quantum (2026-12-12)
 
+> **The `kuic` figures in this section are not like for like and are superseded** by "kuic compared like for like" below: `kuic` ran here on a one-datagram-per-syscall driver, without GSO or GRO, against our batched one.
+
 Same scripts and host as the earlier sections (8 cores, load 0.2 before the run, loopback, release builds), run in one session: `tools/throughput.sh` (200 MB, median of 3), `tools/throughput-mvfstr.sh`, `tools/measure-idle.sh 1000 0` and `50 100`, `tools/measure-size.sh`. The new I/O paths (`sendmmsg`, `recvmmsg`) are off by default, so this measures the default build; the ring TLS provider, not post-quantum.
 
 Bulk throughput, Mbit/s down / up (earlier run in brackets, own rows only):
@@ -396,6 +408,8 @@ Binary size: own perf server 4,027,664 bytes (3,895,928 before, +3.4%: the reuse
 What this does not show: nothing here exercises the new features (many workers, many peers, `sendmmsg` / `recvmmsg` on, post-quantum, BBR, ECN); those have their own sections above. There is still no many-connection fan-out comparison against the other stacks, and no run off loopback.
 
 ## Fan-out comparison and the mvfstr target (2026-12-12)
+
+> **The `kuic` figures in this section are not like for like and are superseded** by "kuic compared like for like" below: `kuic` ran here on a one-datagram-per-syscall driver, without GSO or GRO, against our batched one.
 
 New: `tools/fanout.sh`. Many client processes against one server of each stack; the server is pinned with `taskset` to fixed cores, the clients to the others, and the server's CPU is read from `/proc` (user plus system, all threads). One client (our own engine, which speaks the perf ALPN to all four servers) loads picoquic, msquic, kuic and our server, so the server is the only variable; mvfstr cannot speak that protocol, so it is loaded by its own `tperf` clients (see the caveat below). The metric that survives the caveats is **server CPU seconds per GB served** (bulk) or **per request** (small). Host: i7-9700, 8 cores, loopback, median of 3.
 
@@ -491,3 +505,156 @@ The relay sends the publisher one catalog FETCH per subscriber, and a libmoq pub
 | WebTransport | 1.301 | 1.250 | 1.254 | 1.254 |
 
 No measurable difference: WebTransport adds a few bytes at the start of each stream and nothing to the payload. Draft-02 (browsers) was not measured, nor were datagrams.
+
+## aws-lc-rs in place of ring (2026-12-14)
+
+`tools/perf-ab.sh`: the build saved before the change (ring) against the build with aws-lc-rs, run
+alternately, 7 runs each, own engine at both ends, default build, loopback, i7-9700 (8 cores, powersave
+governor), load 0.9 at the start. A single-connection sample is the best of 5 transfers of 200 MB,
+because identical binaries land near 8 or 10.5 Gbit/s from one transfer to the next. A measure fails
+when the new median is more than 5% worse and the runs do not overlap.
+
+| Measure | ring | aws-lc-rs | change |
+|---|---|---|---|
+| Server CPU s per GB, 32 clients | 0.805 | 0.823 | +2.2% |
+| Server CPU us per 10 KB request, 64 clients | 10.44 | 10.66 | +2.1% |
+| Single connection down, Mbit/s | 10,947 | 10,871 | -0.7% |
+| Single connection up, Mbit/s | 10,907 | 10,846 | -0.6% |
+| Handshake CPU, both ends, us | 1591 | 345 | -78% |
+| Memory per idle connection, bytes | 17,362 | 18,325 | +5.5% (fails; accepted) |
+| `libquic_capi.so`, bytes | 2,618,768 | 4,849,232 | +85% |
+
+- **CPU jitter entropy.** As first built, aws-lc seeded its generator from CPU timing noise: 34 ms on
+  the first random number of every process, which showed as -19% on 200 MB transfers and in short
+  processes generally. `.cargo/config.toml` turns that source off.
+- **Idle memory.** Live heap grows about 860 bytes per connection, all in key objects held inside
+  rustls (header protection keys 504 bytes against about 260). rustls also keeps two TLS record keys
+  per connection that QUIC does not use, with either library.
+- **Handshake group.** The ring build negotiated secp384r1 after a HelloRetryRequest, because
+  rustls's server ranks it above X25519. The default build no longer offers secp384r1, so it now
+  uses X25519 with no retry. With secp384r1 still offered, aws-lc-rs measured 639 us.
+- **Not measured:** arm64, macOS, Windows, a real network, and the glibc version the libraries need
+  for arm64 (a local x86_64 build in Ubuntu 22.04 needs at most 2.34, both variants).
+
+## kuic compared like for like (2026-12-14)
+
+Until now `quic-perf --engine kuic` ran on `quic-harness`'s baseline driver: one `recv_from` and one
+`send_to` per datagram, a 50 us sleep when idle, default socket buffers and no ECN, while our engine
+ran on `quic-driver` with GSO and GRO. It now runs on `kuic`'s own socket layer, `kuic-sock` (GSO,
+GRO, `recvmmsg`, ECN, enlarged buffers, waits when idle), with our engine's windows (16 MiB
+connection, 2 MiB stream, 256 streams) and path MTU ceiling (1452, both defaults). `strace` on a
+200 MB upload: about 38 datagrams per `sendmsg` with GSO on, one with `QUIC_PERF_MAX_SEGS=1`.
+
+Same host (i7-9700), loopback, release builds, this branch (aws-lc-rs, with the acknowledgement fix
+below). Congestion control is CUBIC for both, since `kuic` has no NewReno (our default); its own
+default is BBRv3. **Host settings:** `net.core.rmem_max` and `wmem_max` 8388608,
+`netdev_max_backlog` 5000 (`/etc/sysctl.d/60-quic-bench.conf`). Linux's default for both buffer
+limits is 212992, and every earlier section of this file was measured with that.
+`tools/throughput.sh` (200 MB, one stream, median of 5), `tools/fanout.sh` (server on one core,
+median of 3), `tools/measure-idle.sh 1000 0`.
+
+| Measure | GSO | ours | kuic |
+|---|---|---|---|
+| Native pair down / up, Mbit/s | on | 10,085 / 9,995 | 10,045 / 9,690 |
+| Native pair down / up, Mbit/s | off | 2,408 / 2,522 | 2,907 / 2,929 |
+| Server CPU s per GB, 32 clients | on | 0.852 | 1.085 |
+| Server CPU s per GB, 32 clients | off | 3.123 | 3.177 |
+| Server CPU us per 10 KB request, 64 clients | on | 10.9 | 13.4 |
+| Server CPU us per 10 KB request, 64 clients | off | 32.7 | 29.3 |
+| Memory per idle connection, bytes | on | 18,157 | 26,279 |
+
+- **Most of our earlier lead was GSO.** The native pair was reported as about 2.6 times `kuic`; like
+  for like the two are level. Fan-out CPU was reported as 3.4 times lower; it is 21% lower for bulk
+  and 19% lower for small requests.
+- **Without GSO `kuic` is level or ahead:** 16 to 21% faster on the native pair, 10% less CPU per
+  small request, level on bulk fan-out.
+- **Idle memory** is still clearly ours (31% less).
+- **Cross pairs, GSO on** (down / up): our client with the `kuic` server 7,263 / 10,215, the `kuic`
+  client with our server 11,312 / 8,080. `kuic` sending to us (7.3 and 8.1) is still below `kuic`
+  sending to itself (10.0 and 9.7); not explained.
+- **Other figures from the same run:** picoquic 1.049 CPU s per GB, 12.0 us per request and 17,551
+  bytes per idle connection; msquic 0.960, 13.8 and 62,914. msquic's fan-out Gbit/s is not
+  comparable (it uses more than the pinned core); read its CPU columns only.
+- **Binary size** (`tools/measure-size.sh`, stripped): our perf server 5,988,488 bytes, `kuic`'s
+  6,187,288. The earlier "about 38% smaller" no longer holds: aws-lc added to ours.
+- **Still different:** crypto libraries (ours aws-lc-rs, `kuic`'s `rind`), so the cipher code is not
+  the same; `kuic` receives up to 32 messages per `recvmmsg`, ours one unless `QUIC_RECVMMSG=1`.
+- Picoquic, msquic and mvfstr have no GSO switch here and are left out of GSO-off runs.
+
+### Acknowledging while the socket drains
+
+The first like-for-like run had one slow direction: `kuic` sending to our engine, 4.5 to 6 Gbit/s
+against about 10 for the other pairs. With 416 KB socket buffers (the 212992 default, doubled by
+the kernel) packets were dropped at our receiving socket, `kuic`'s window stayed near 300 to 400 KB,
+and it then waited for our acknowledgements, which `quic-driver` sent only once the socket was
+empty. It now sends them after every 48 KiB received. Measured with our socket held at the default
+size, 1 GB on one stream:
+
+| | before | after |
+|---|---|---|
+| `kuic` client uploading to our server, Gbit/s | 5.5 to 6.3 | 10.2 to 10.5 |
+| our client downloading from a `kuic` server, Gbit/s | 5.4 to 5.5 | 8.5 to 9.0 |
+| our client and server, Gbit/s | 10.5 to 11.3 | 10.9 to 11.0 |
+
+- With the 8 MiB settings above there are no drops and both slow cases already run at 8 to 9 Gbit/s
+  without the change; it neither helps nor hurts there.
+- The threshold counts bytes, not datagrams. Counting datagrams also stopped on queues of small
+  acknowledgements and cost a bulk fan-out server up to 43% more CPU.
+- The cost that remains is the sender handling more acknowledgements: bulk server CPU +4.3% and
+  small requests +1.8% in `tools/perf-ab.sh` against the build just before this change (engine
+  as of `ecea870`), both within the 5% gate.
+- Why our receiver lost more packets than `kuic`'s with the same small buffer (about 20 loss events
+  in a run against 2) is not explained.
+
+## rind in place of aws-lc-rs (2026-12-14)
+
+Both our engine and `kuic` now take their cryptography from `rind`, so the earlier "crypto
+libraries differ" caveat is gone. Same host and settings as the section above.
+
+### Old against new
+
+`tools/perf-ab.sh`, 7 runs each, alternating, default build, own engine at both ends:
+
+| Measure | aws-lc-rs | rind | change |
+|---|---|---|---|
+| Server CPU s per GB, 32 clients | 0.858 | 0.751 | -12.5% |
+| Server CPU us per 10 KB request, 64 clients | 10.89 | 9.74 | -10.6% |
+| Single connection down, Mbit/s | 10,792 | 12,532 | +16.1% |
+| Single connection up, Mbit/s | 10,762 | 12,325 | +14.5% |
+| Handshake CPU, both ends, us | 342 | 267 | -22.1% |
+| Memory per idle connection, bytes | 18,436 | 20,475 | +11.1% (fails; accepted) |
+| `libquic_capi.so`, bytes | 4,849,496 | 6,081,384 | +25% |
+
+- **Cipher.** `rind`'s provider prefers AES-128-GCM and aws-lc-rs preferred AES-256-GCM, so the
+  throughput and CPU rows include that difference.
+- **Idle memory.** `rind` holds its expanded key material inside the key object (`aead::Key` is
+  1,152 bytes; aws-lc-rs's is 24 bytes plus a heap context).
+
+### Against the other stacks
+
+`tools/throughput.sh` (median of 5), `tools/fanout.sh` (median of 3), `tools/measure-idle.sh 1000 0`.
+Compare within this run only: `kuic`, which did not change, measured 10% less bulk CPU than in the
+section above.
+
+| Measure | GSO | ours | kuic | picoquic | msquic |
+|---|---|---|---|---|---|
+| Native pair down, Mbit/s | on | 11,280 | 9,694 | 6,495 | 9,106 |
+| Native pair up, Mbit/s | on | 11,319 | 9,476 | 4,690 | 8,855 |
+| Native pair down / up, Mbit/s | off | 2,575 / 2,595 | 2,900 / 2,898 | | |
+| Server CPU s per GB, 32 clients | on | 0.751 | 0.983 | 0.972 | 0.953 |
+| Server CPU s per GB, 32 clients | off | 3.034 | 3.189 | | |
+| Server CPU us per 10 KB request, 64 clients | on | 9.8 | 14.2 | 11.8 | 13.7 |
+| Server CPU us per 10 KB request, 64 clients | off | 32.2 | 29.1 | | |
+| Memory per idle connection, bytes | on | 20,381 | 25,997 | 18,444 | 62,087 |
+
+- **With GSO** we are ahead of `kuic`: 16 to 19% on the native pair, 24% less bulk CPU, 31% less
+  CPU per small request, 22% less idle memory. picoquic now holds an idle connection in 10% less
+  than we do.
+- **Without GSO** `kuic` is still ahead on the native pair (about 12%) and on small requests (10%
+  less CPU); we are 5% ahead on bulk fan-out.
+- **Cross pairs, GSO on** (down / up): our client with the `kuic` server 8,657 / 11,469, the `kuic`
+  client with our server 11,675 / 8,661. `kuic` sending to us is still below `kuic` sending to
+  itself (8,661 against 9,476 up); not explained.
+- **Binary size** (`tools/measure-size.sh`, stripped perf server): ours 5,328,296 bytes (5,988,488
+  with aws-lc-rs), `kuic` 6,187,480. The shared libraries grew instead, see the table above.
+- Not measured: arm64, macOS, Windows, a real network.

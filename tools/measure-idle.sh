@@ -7,11 +7,15 @@
 #
 #   tools/measure-idle.sh <conns> <streams-per-conn> <picoquicdemo> <picoquic-cert-dir> <secnetperf> <msquic-lib-dir>
 #
+# Environment: BIN (another quic-perf binary), ONLY (space separated subset of: own kuic picoquic
+# msquic; the peer arguments of a skipped stack may be any placeholder).
 # Needs: cargo build -p quic-perf --release. Numbers include allocator slack and per-thread
 # pools; read them as a comparison under one method, not as the exact size of a connection.
 set -u
+# Our engine and kuic run the same congestion controller (kuic has no NewReno).
+export QUIC_PERF_CC=${QUIC_PERF_CC:-cubic}
 N=${1:?connections}; SPC=${2:?streams per connection}; PQ=${3:?picoquicdemo}; PQCERT=${4:?certs}; MQ=${5:?secnetperf}; MQLIB=${6:?msquic lib dir}
-ROOT=$(cd "$(dirname "$0")/.." && pwd); BIN=$ROOT/target/release/quic-perf
+ROOT=$(cd "$(dirname "$0")/.." && pwd); BIN=${BIN:-$ROOT/target/release/quic-perf}
 WORK=$(mktemp -d); PID=""
 trap '[ -n "$PID" ] && kill $PID 2>/dev/null; rm -rf "$WORK"' EXIT
 export LD_LIBRARY_PATH=$MQLIB
@@ -26,6 +30,7 @@ waitfor() { # pattern, client pid
 
 measure() { # label, port, server command...
   local label=$1 port=$2; shift 2
+  case " ${ONLY:-own kuic picoquic msquic} " in *" $label "*) ;; *) return 0;; esac
   ( cd "$WORK" && exec "$@" ) >"$WORK/srv.log" 2>&1 & PID=$!
   sleep 2
   local base; base=$(rss $PID)

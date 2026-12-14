@@ -152,3 +152,27 @@ fn limits_match_rfc9001_section_6_6() {
     assert_eq!(Suite::from_tls_id(0x1302), Some(Suite::Aes256GcmSha384));
     assert_eq!(Suite::from_tls_id(0x00ff), None);
 }
+
+/// The caller still needs the header, and a stateless reset token sits where the tag does, so a
+/// failed open must leave both alone even if the library clears the ciphertext.
+#[test]
+fn a_failed_open_leaves_the_header_and_tag() {
+    let (client, _) = initial_keys(&hex(DCID), Side::Client);
+    let header = hex("c300000001088394c8f03e5157080000449e00000002");
+    let mut pkt = header.clone();
+    pkt.resize(header.len() + 64 + TAG_LEN, 0x5a);
+    client
+        .packet
+        .seal_in_place(2, &mut pkt, header.len(), 64)
+        .unwrap();
+    let tag = pkt[header.len() + 64..].to_vec();
+    pkt[header.len()] ^= 1;
+    assert!(
+        client
+            .packet
+            .open_in_place(2, &mut pkt, header.len())
+            .is_err()
+    );
+    assert_eq!(&pkt[..header.len()], &header[..]);
+    assert_eq!(&pkt[header.len() + 64..], &tag[..]);
+}
