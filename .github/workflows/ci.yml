@@ -25,7 +25,10 @@ jobs:
       - run: rustup default stable
       - run: cargo install cargo-audit --locked
       - run: cargo audit
+      # Their lock files are not committed: resolve them as a fresh build would.
+      - run: cargo generate-lockfile --manifest-path fuzz/Cargo.toml
       - run: cargo audit --file fuzz/Cargo.lock
+      - run: cargo generate-lockfile --manifest-path interop/wt/Cargo.toml
       - run: cargo audit --file interop/wt/Cargo.lock
   msrv:
     runs-on: ubuntu-24.04
