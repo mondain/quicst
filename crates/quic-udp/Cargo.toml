@@ -1,6 +1,6 @@
 [package]
 name = "quicst-udp"
-version = "0.3.0"
+version = "0.4.0"
 description = "Batched UDP I/O for QUIC drivers: Linux GSO/GRO, std fallback elsewhere."
 edition.workspace = true
 license.workspace = true

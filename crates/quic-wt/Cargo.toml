@@ -1,6 +1,6 @@
 [package]
 name = "quicst-wt"
-version = "0.3.0"
+version = "0.4.0"
 description = "WebTransport over HTTP/3 (drafts 02, 16, 17) on the quicst engine, sans-I/O."
 edition.workspace = true
 license.workspace = true

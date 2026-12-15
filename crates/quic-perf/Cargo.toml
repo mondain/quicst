@@ -1,6 +1,6 @@
 [package]
 name = "quicst-perf"
-version = "0.3.0"
+version = "0.4.0"
 description = "QUIC performance protocol (draft-banks-quic-performance, ALPN perf) server and client on kuic"
 edition.workspace = true
 license.workspace = true
