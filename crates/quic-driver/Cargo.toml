@@ -1,7 +1,7 @@
 [package]
 name = "quicst-driver"
 version = "0.3.0"
-description = "Blocking UDP driver for the sans-I/O quic-proto engine: batching (GSO/GRO), pacing wakeups and timers"
+description = "Blocking UDP driver for the sans-I/O quicst-proto engine: batching (GSO/GRO), pacing wakeups and timers"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true

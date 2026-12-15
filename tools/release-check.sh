@@ -14,6 +14,11 @@ cd "$ROOT"
 MSRV=$(sed -n 's/^rust-version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)
 step() { printf '\n== %s\n' "$*"; }
 
+step "v$VERSION is not already tagged on other code"
+if tagged=$(git rev-parse -q --verify "refs/tags/v$VERSION^{commit}"); then
+  [ "$tagged" = "$(git rev-parse HEAD)" ] || { echo "v$VERSION is tagged at $tagged; pick a new version" >&2; exit 1; }
+fi
+
 step "crate versions are $VERSION"
 bad=0
 for f in crates/*/Cargo.toml; do

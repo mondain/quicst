@@ -517,10 +517,8 @@ impl Net {
         };
         let mut reports = Vec::new();
         for s in self.by_conn.values() {
-            let mut info = QsConnInfo {
-                struct_size: std::mem::size_of::<QsConnInfo>(),
-                ..QsConnInfo::default()
-            };
+            let mut info = QsConnInfo::default();
+            info.struct_size = std::mem::size_of::<QsConnInfo>();
             if unsafe { qs_conn_get_stats(self.ep, s.conn, &mut info) } != QS_OK {
                 continue;
             }
@@ -1178,33 +1176,7 @@ pub extern "system" fn Java_org_red5_server_net_quicst_QuicstServer_createServer
             .preferred_addr
             .clone()
             .and_then(|a| CString::new(a).ok());
-        let mut cfg = QsConfig {
-            struct_size: std::mem::size_of::<QsConfig>(),
-            alpn: std::ptr::null(),
-            cert_path: std::ptr::null(),
-            key_path: std::ptr::null(),
-            ca_path: std::ptr::null(),
-            insecure_skip_verify: 0,
-            retry: 0,
-            idle_timeout_ms: 0,
-            max_streams_bidi: 0,
-            max_streams_uni: 0,
-            initial_max_data: 0,
-            initial_max_stream_data: 0,
-            max_datagram_size: 0,
-            keep_alive_ms: 0,
-            congestion_control: 0,
-            ticket_key: std::ptr::null(),
-            ticket_key_len: 0,
-            enable_0rtt: 0,
-            preferred_addr: pref_c.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
-            use_preferred_addr: 1,
-            report_drained: 0,
-            send_many: 0,
-            recv_many: 0,
-            enable_webtransport: 0,
-        };
-        unsafe { qs_config_default(&mut cfg) };
+        let mut cfg = QsConfig::default();
         let policy = WtPolicy {
             paths: set.wt_paths.clone(),
             origins: set.wt_origins.clone(),
@@ -1983,33 +1955,7 @@ pub extern "system" fn Java_org_red5_server_net_quicst_QuicstClient_connectNativ
         ) else {
             return -1;
         };
-        let mut cfg = QsConfig {
-            struct_size: std::mem::size_of::<QsConfig>(),
-            alpn: std::ptr::null(),
-            cert_path: std::ptr::null(),
-            key_path: std::ptr::null(),
-            ca_path: std::ptr::null(),
-            insecure_skip_verify: 0,
-            retry: 0,
-            idle_timeout_ms: 0,
-            max_streams_bidi: 0,
-            max_streams_uni: 0,
-            initial_max_data: 0,
-            initial_max_stream_data: 0,
-            max_datagram_size: 0,
-            keep_alive_ms: 0,
-            congestion_control: 0,
-            ticket_key: std::ptr::null(),
-            ticket_key_len: 0,
-            enable_0rtt: 0,
-            preferred_addr: std::ptr::null(),
-            use_preferred_addr: 1,
-            report_drained: 0,
-            send_many: 0,
-            recv_many: 0,
-            enable_webtransport: 0,
-        };
-        unsafe { qs_config_default(&mut cfg) };
+        let mut cfg = QsConfig::default();
         cfg.congestion_control = match std::env::var("QUICST_CONGESTION_CONTROL").as_deref() {
             Ok("cubic") => 1,
             Ok("bbr") => 2,

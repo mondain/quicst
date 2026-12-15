@@ -1,7 +1,7 @@
 [package]
 name = "quicst-proto"
 version = "0.3.0"
-description = "Sans-I/O QUIC connection state machine built on quic-wire, quic-crypto and quic-recovery."
+description = "Sans-I/O QUIC connection state machine built on quicst-wire, quicst-crypto and quicst-recovery."
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true

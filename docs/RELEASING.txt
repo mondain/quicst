@@ -132,6 +132,7 @@ Published: quicst-wire, quicst-crypto, quicst-recovery, quicst-udp, quicst-proto
 quicst-wt and quicst-capi. Not published: quicst-jni, quicst-harness, quicst-perf. Directory
 names under crates/ keep the quic- prefix.
 
+0.3.0 was tagged before the crates were renamed, so the first version on crates.io is a later one.
 A published version can never be replaced or removed, only yanked, so publish last, from a clean
 checkout of the tag, after the gate and the native libraries have passed.
 

@@ -17,6 +17,7 @@ pub enum Algorithm {
 /// A congestion controller chosen at run time, so a connection does not need a type
 /// parameter to offer a choice.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum AnyController {
     /// NewReno.
     NewReno(NewReno),

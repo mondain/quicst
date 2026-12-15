@@ -346,10 +346,8 @@ fn request_accept_streams_datagrams_and_close() {
     }));
 
     // Datagrams, both ways, sized without the session prefix.
-    let mut info = QsConnInfo {
-        struct_size: std::mem::size_of::<QsConnInfo>(),
-        ..QsConnInfo::default()
-    };
+    let mut info = QsConnInfo::default();
+    info.struct_size = std::mem::size_of::<QsConnInfo>();
     assert_eq!(unsafe { qs_conn_get_stats(net.server, conn, &mut info) }, 0);
     let (s, c) = net.wt(i);
     assert!(info.max_datagram_payload > 1000);

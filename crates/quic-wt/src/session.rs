@@ -75,7 +75,8 @@ pub enum WtEvent {
     DatagramReceived,
     /// The session is over. `app`: `code` is the application's close code.
     Closed {
-        /// The application close code.
+        /// The close code: the application's if `app`, otherwise an HTTP/3 or QUIC connection
+        /// error code cut to 32 bits.
         code: u32,
         /// The reason, for logs.
         reason: String,

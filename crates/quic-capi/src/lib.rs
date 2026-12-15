@@ -44,7 +44,7 @@ pub const QS_ERR_STREAM_CLOSED: c_int = -6;
 pub const QS_ERR_RESET: c_int = -7;
 /// A TLS or certificate error.
 pub const QS_ERR_TLS: c_int = -8;
-/// A bug in the library; the call had no effect.
+/// A bug in the library (a panic it caught). The call may have taken partial effect.
 pub const QS_ERR_INTERNAL: c_int = -9;
 /// The output buffer was too small.
 pub const QS_ERR_TOO_SMALL: c_int = -10;
@@ -102,6 +102,7 @@ pub const QS_FLAG_REMOTE: u32 = 2;
 /// libraries and the other way round.
 #[repr(C)]
 #[derive(Clone, Copy)]
+#[non_exhaustive]
 pub struct QsConfig {
     /// Size of the struct the caller was built with; set by `qs_config_default`.
     pub struct_size: usize,
@@ -161,6 +162,7 @@ pub struct QsConfig {
 /// One event from `qs_next_event`.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct QsEvent {
     /// A `QS_EV_*` value.
     pub kind: u32,
@@ -177,6 +179,7 @@ pub struct QsEvent {
 /// Statistics of one connection (`qs_conn_stats` in C).
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct QsConnInfo {
     /// Size of the struct the caller was built with; 0 asks for everything.
     pub struct_size: usize,
@@ -698,6 +701,18 @@ fn put_str(s: &str, out: *mut c_char, cap: usize) -> c_int {
 }
 
 // ---- configuration and lifetime -------------------------------------------------------------
+
+impl Default for QsConfig {
+    /// What [`qs_config_default`] fills in.
+    fn default() -> Self {
+        let mut cfg = std::mem::MaybeUninit::<Self>::uninit();
+        // SAFETY: `qs_config_default` writes the whole struct through a non-null pointer.
+        unsafe {
+            qs_config_default(cfg.as_mut_ptr());
+            cfg.assume_init()
+        }
+    }
+}
 
 /// Fill `cfg` with defaults (and its `struct_size`).
 #[unsafe(no_mangle)]

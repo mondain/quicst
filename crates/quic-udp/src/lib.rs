@@ -30,6 +30,7 @@ pub const MAX_BATCH_BYTES: usize = 65_000;
 /// One receive: `len` bytes from `from`. If `segment` is non-zero the bytes are several
 /// datagrams of `segment` bytes each, except that the last may be shorter.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct Received {
     /// Bytes received.
     pub len: usize,

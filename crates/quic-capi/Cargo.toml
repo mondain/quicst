@@ -27,7 +27,7 @@ rind = { version = "0.5", default-features = false }
 rustls = { version = "0.23.47", default-features = false, features = ["std"] }
 
 [features]
-# Offer the hybrid post-quantum group X25519MLKEM768, preferred (see quic-proto).
+# Offer the hybrid post-quantum group X25519MLKEM768, preferred (see quicst-proto).
 post-quantum = ["quicst-proto/post-quantum"]
 
 [dev-dependencies]

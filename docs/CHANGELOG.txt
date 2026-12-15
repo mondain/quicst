@@ -1,6 +1,20 @@
 quicst changelog
 ================
 
+Unreleased
+----------
+
+Changed (breaks Rust users of the crates; the C library, header and libquicst_jni are unchanged)
+  - The Cargo packages are renamed from quic-* to quicst-*, and the imports with them
+    (quicst_proto and friends). Directories under crates/ keep their names. Build the libraries
+    with cargo build -p quicst-capi or -p quicst-jni.
+  - Events, errors, configuration and statistics types are #[non_exhaustive]: build a Config by
+    assigning fields on Config::default(), and give matches a catch-all arm.
+
+Added
+  - The library crates carry what crates.io needs (licence, README, metadata) and every public
+    item is documented. quicst-proto re-exports the rustls its API uses. Nothing is published yet.
+
 0.3.0 (2026-12-14)
 ------------------
 
