@@ -1,6 +1,6 @@
 # Feature matrix
 
-Last updated 2026-12-14, for quicst 0.3.0. The sections up to the upstream audit are what quicst (our own engine, `crates/quic-proto` and friends) does today. The sections after it are the upstream audit from 2026-12-11 that the project started from, with its last column rewritten to say what happened.
+Last updated 2026-12-15, for quicst 0.4.0. The sections up to the upstream audit are what quicst (our own engine, `crates/quic-proto` and friends) does today. The sections after it are the upstream audit from 2026-12-11 that the project started from, with its last column rewritten to say what happened.
 
 Claims are source-verified or covered by a named test; "not audited" means we did not look at that stack. Measured numbers live in `docs/BENCHMARKS.md` and carry its caveats (single shared host, wide error bars).
 
@@ -19,7 +19,7 @@ Claims are source-verified or covered by a named test; "not audited" means we di
 | DATAGRAM (RFC 9221) | Yes | Yes | Yes | |
 | Per-stream reports | Drained (send queue empty, opt-in), committed (all bytes and FIN acked), closed; `send_flushed` | not audited | not audited | `quic-proto/tests/stream_events.rs` |
 | Reliable stream reset | Yes, draft-ietf-quic-reliable-stream-reset (`RESET_STREAM_AT`, both the 0x1d and draft-07 parameters), plain reset when the peer lacks it | not audited | not audited | `tests/reliable_reset.rs`, C test `reset_at.c`. Untested against another stack: none in this tree speaks the draft |
-| UDP GSO / GRO | Yes (`quic-udp`, up to 54 datagrams per syscall) | Yes | Yes | About 3x on loopback (BENCHMARKS) |
+| UDP GSO / GRO | Yes (`quic-udp`, up to 54 datagrams per syscall) | Yes | Yes | About 4x on loopback: native pair 11.7 Gbit/s with GSO against 2.6 without (benchmarks/2026-12-15-full-rerun-0.4.0.md) |
 | `sendmmsg` / `recvmmsg` | `sendmmsg` implemented, opt-in (`Driver::set_send_many`, `QUIC_SENDMMSG=1`, C `qs_config.send_many`); `recvmmsg` implemented, opt-in (`Driver::set_recv_many`, `QUIC_RECVMMSG=1`, C `qs_config.recv_many`); `recvmsg` with GRO by default | `recvmmsg` | both | Loopback: `sendmmsg` fan-out about 8% less time per datagram, `recvmmsg` fan-in about 21% on the receive side; both off by default until measured on a NIC (ADR-0002) |
 | io_uring driver | No | Yes (`moq-uring`) | No | |
 | SO_REUSEPORT worker steering | Yes (Linux): `quic_udp::bind_group`, `Driver::bind_group`, C `qs_bind_group`; CID-sharded classic BPF, `Config::cid_shard` | Yes | Yes | One endpoint per worker thread. The relay starts N workers with `-Dquicst.workers=N`, `QUICST_WORKERS` or `server.quicst.workers`. Also member by member: C `qs_bind_reuseport`, JNI `QuicstServer.setWorker`, moq5 `moq_quicst_listener_cfg_t.worker_index/worker_count` (one server or listener per worker) |
@@ -48,16 +48,16 @@ Claims are source-verified or covered by a named test; "not audited" means we di
 | Negotiated with picoquic | X25519 (classical), both directions | picoquic has the hybrid group in its source; the build tested here did not negotiate it |
 | Negotiated with msquic | secp384r1 (classical), both directions | The build tested here uses OpenSSL 3.0, which has no ML-KEM |
 | Certificates and signatures | Classical only (no ML-DSA) | Authentication is not post-quantum |
-| Handshake cost | about 0.33 ms against 0.27 ms for X25519 alone on rind, one more datagram each way (the default build, X25519, about 0.28 ms) | In-process, release, both ends (`--test post_quantum -- --ignored`) |
+| Handshake cost | about 0.31 ms against 0.26 ms for X25519 alone on rind, one more datagram each way (the default build, X25519, about 0.26 ms; measured 2026-12-15) | In-process, release, both ends (`--test post_quantum -- --ignored`) |
 
 ### Interop and performance (loopback, one shared host)
 
 | Peer | Result |
 |---|---|
-| picoquic, msquic | 41-case matrix passes, both directions, including Retry, key update at 500 packets, NAT rebinding, migration and a large ClientHello (`tools/interop.sh`); it also passes with the post-quantum build, where these two peers negotiate a classical group |
+| picoquic, msquic | 41-case matrix passes, both directions, including Retry, key update at 500 packets, NAT rebinding, migration and a large ClientHello (`tools/interop.sh`); rerun on 2026-12-15 at 0.4.0; it also passes with the post-quantum build, where these two peers negotiate a classical group |
 | kuic | Passes as client and server (Retry, key update) |
-| Bulk transfer, native pairs, 200 MB download | quicst 11.3 Gbit/s, kuic 9.7, msquic 9.1, picoquic 6.5, with GSO and 8 MiB socket buffers (benchmarks/2026-12-14-rind.md). mvfstr was not in that run |
-| Idle memory per stream | quicst about 547 bytes, picoquic about 583, kuic about 650 to 700, msquic about 5,270 |
+| Bulk transfer, native pairs, 200 MB download | quicst 11.7 Gbit/s, mvfstr 11.1 (its own tperf, 5 s), kuic 10.1, msquic 9.0, picoquic 6.5, with GSO and 8 MiB socket buffers (benchmarks/2026-12-15-full-rerun-0.4.0.md). imquic cannot run this protocol; in an echo workload quicst does 5.9 Gbit/s on one connection and imquic 1.0 |
+| Idle memory per stream | quicst about 548 bytes, picoquic 548, imquic 579, kuic 714, msquic 5,303 (2026-12-15) |
 
 ### Integration surface
 
@@ -67,7 +67,7 @@ Claims are source-verified or covered by a named test; "not audited" means we di
 | JNI (`quic-jni`) and the red5 relay | Third QUIC transport next to picoquic and quiche: server, outbound client, relay peering, moq-lite-06 (moql://) peering, certificate reload, tickets, preferred address (system property or environment variable), WebTransport sessions on the same port | https:// Lite peers are refused; relay-to-relay peering over WebTransport; qlog |
 | libmoq (moq5) | Client facade and a polled server listener (`moq_quicst_listener_t`), reliable reset, commit/close reports, stream-drain scheduling, `poll_flush`, WebTransport client | The service endpoint is client-only, so the listener is reachable only through the adapter API; no TSAN or valgrind run |
 | moqxr | Own publisher over quicst, raw QUIC or WebTransport (`--quic-stack quicst`); through libmoq with `--libmoq-backend quicst`; builds with no picoquic at all | The libmoq route is not merged |
-| Upstream status | Merged in the red5 relay and, for its own publisher, in moqxr. Open: moq5#87 (libmoq), moqxr#191 (libmoq route) | |
+| Upstream status | Merged in the red5 relay and, for its own publisher, in moqxr. Open: moqxr#191 (libmoq route), moqxr#194 and red5-moq-relay#46 (0.4.0 names). moq5#87 (libmoq) was closed on purpose and will be replaced once quicst is on crates.io | |
 | End to end | moqxr publisher, Java relay on quicst, libmoq receiver, draft 16: 603 objects received in every one of six runs. Fan-out: 256 subscribers at once on draft 22, 160 on drafts 18 and 22; the same publisher against a picoquic relay served 160 | Other relays only partly (imquic accepted SETUP and the announce but its catalog flow did not reach the receiver). Not run with the post-quantum libraries |
 
 ## Upstream audit (2026-12-11)
@@ -115,5 +115,6 @@ Not yet source-audited for this matrix. Only facts confirmed in the local checko
 | msquic | `src/perf` (`secnetperf`), implements draft-banks-quic-performance | `-cc:<cubic,bbr>`, `-exec:<lowlat,maxtput,...>`; our interop and throughput peer |
 | picoquic | quicperf (`picoquictest/quicperf_test.c`, `picoquicfirst/picoquicdemo.c`) | Current moqxr and red5-moq-relay backend; our interop and throughput peer |
 | quiche | not checked | Current red5-moq-relay JNI backend |
+| imquic | no perf protocol; `imquic-echo-server` is what we drive | C, GLib; at `6836173` (0.0.2 alpha). Not an independent engine: its QUIC is picoquic (bundled `61fcd56ae0f0`), so it is a MoQ and WebTransport layer on picoquic. Compared by the echo benchmark and by idle memory, not by source audit: one connection 1.0 Gbit/s against quicst 5.9 (a measure of its layer, not of picoquic), many busy connections far slower, and no new connections past about 250 idle ones. Accepted a MoQ SETUP from our probe; its catalog flow did not reach libmoq |
 
 **Caution:** feature claims are not a reason to replace a working implementation; choose per module with measured CPU/throughput/latency and compatible behavior.

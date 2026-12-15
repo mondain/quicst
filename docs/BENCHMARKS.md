@@ -26,7 +26,7 @@ Interop: 41 of 41 cases pass. 0.3.0 against 0.4.0 (the `quic-*` to `quicst-*` re
 - Do not read differences under about 30% as real; the same code moved 0 to 13% between runs on different days.
 - `kuic` figures dated before [kuic compared like for like](benchmarks/2026-12-14-kuic-like-for-like.md) mixed a GSO driver (ours) with a non-GSO one (`kuic`'s); use that page for `kuic`. The pages concerned carry a banner.
 - No run off loopback, across hosts, on arm64, macOS or Windows, on a lossy link, or against a real ECN-marking bottleneck.
-- mvfstr is measured with its own `tperf` protocol (a different protocol and timing method); imquic cannot speak the perf protocol and is compared through an echo workload.
+- mvfstr is measured with its own `tperf` protocol (a different protocol and timing method); imquic cannot speak the perf protocol and is compared through an echo workload; it is built on picoquic, so its numbers measure its own layer.
 - Interop status: batch streams interoperate across all stacks; picoquic's media and datagram extensions are not implemented in `quic-perf`.
 
 ## Where to look
@@ -47,7 +47,7 @@ Interop: 41 of 41 cases pass. 0.3.0 against 0.4.0 (the `quic-*` to `quicst-*` re
 
 | Date | Page | What it holds |
 |---|---|---|
-| 2026-12-15 | [Full re-run at 0.4.0, with mvfstr and imquic](benchmarks/2026-12-15-full-rerun-0.4.0.md) | Every benchmark re-run; 0.3.0 against 0.4.0; imquic echo benchmark. **Current.** |
+| 2026-12-15 | [Full re-run at 0.4.0, with mvfstr and imquic](benchmarks/2026-12-15-full-rerun-0.4.0.md) | Every benchmark re-run; 0.3.0 against 0.4.0; imquic (a layer on picoquic) through an echo benchmark. **Current.** |
 | 2026-12-14 | [rind in place of aws-lc-rs](benchmarks/2026-12-14-rind.md) | Old against new, and against the other stacks. |
 | 2026-12-14 | [kuic compared like for like](benchmarks/2026-12-14-kuic-like-for-like.md) | Same GSO/GRO driver and socket buffers on both sides; the reference for `kuic`. |
 | 2026-12-14 | [aws-lc-rs in place of ring](benchmarks/2026-12-14-aws-lc-rs.md) | Gate table and library sizes for the first crypto change. |
