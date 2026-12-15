@@ -1,4 +1,4 @@
-//! One seam over two key sources: our own `quic-crypto` (used for Initial packets) and the
+//! One seam over two key sources: our own `quicst-crypto` (used for Initial packets) and the
 //! TLS library's keys (Handshake and 1-RTT, whose secrets stay inside the TLS stack).
 
 use rustls::quic as tls;
@@ -8,12 +8,12 @@ use rustls::quic as tls;
 pub struct CryptoError;
 
 pub enum PacketKey {
-    Own(Box<quic_crypto::PacketKey>),
+    Own(Box<quicst_crypto::PacketKey>),
     Tls(Box<dyn tls::PacketKey>),
 }
 
 pub enum HeaderKey {
-    Own(Box<quic_crypto::HeaderKey>),
+    Own(Box<quicst_crypto::HeaderKey>),
     Tls(Box<dyn tls::HeaderProtectionKey>),
 }
 
@@ -71,8 +71,8 @@ impl DirKeys {
         }
     }
 
-    pub fn from_own(k: quic_crypto::Keys) -> Self {
-        let quic_crypto::Keys { packet, header, .. } = k;
+    pub fn from_own(k: quicst_crypto::Keys) -> Self {
+        let quicst_crypto::Keys { packet, header, .. } = k;
         Self {
             packet: PacketKey::Own(Box::new(packet)),
             header: HeaderKey::Own(Box::new(header)),

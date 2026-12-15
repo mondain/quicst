@@ -9,7 +9,7 @@
 #
 # Environment: BIN (another quic-perf binary), ONLY (space separated subset of: own kuic picoquic
 # msquic; the peer arguments of a skipped stack may be any placeholder).
-# Needs: cargo build -p quic-perf --release. Numbers include allocator slack and per-thread
+# Needs: cargo build -p quicst-perf --release. Numbers include allocator slack and per-thread
 # pools; read them as a comparison under one method, not as the exact size of a connection.
 set -u
 # Our engine and kuic run the same congestion controller (kuic has no NewReno).

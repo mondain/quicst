@@ -1,7 +1,7 @@
 #![allow(dead_code, deprecated)]
-use quic_harness::certs::Identity;
-use quic_proto::default_provider;
-use quic_proto::{Config, Connection, Event, Instant};
+use quicst_harness::certs::Identity;
+use quicst_proto::default_provider;
+use quicst_proto::{Config, Connection, Event, Instant};
 use rustls::RootCertStore;
 use rustls::pki_types::ServerName;
 use std::collections::VecDeque;

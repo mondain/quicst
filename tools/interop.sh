@@ -5,7 +5,7 @@
 #
 #   tools/interop.sh <picoquicdemo> <picoquic-cert-dir> <secnetperf> <msquic-lib-dir>
 #
-# Needs release builds: cargo build -p quic-perf --release
+# Needs release builds: cargo build -p quicst-perf --release
 set -u
 PQ=${1:?picoquicdemo path}; PQCERT=${2:?picoquic certs dir}; MQ=${3:?secnetperf path}; MQLIB=${4:?msquic lib dir}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)

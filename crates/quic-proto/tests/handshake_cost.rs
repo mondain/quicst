@@ -1,9 +1,9 @@
 //! CPU time of one full handshake (both ends, in process) with the build's default TLS provider.
 //! Used by `tools/perf-ab.sh`:
-//! `cargo test -p quic-proto --release --test handshake_cost -- --ignored --nocapture`
+//! `cargo test -p quicst-proto --release --test handshake_cost -- --ignored --nocapture`
 mod common;
 use common::Net;
-use quic_proto::{Config, Event};
+use quicst_proto::{Config, Event};
 use std::time::Duration;
 
 #[test]

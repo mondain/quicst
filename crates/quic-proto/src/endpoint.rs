@@ -2,8 +2,8 @@
 //! connections it owns: the caller supplies datagrams, remote addresses and time.
 
 use crate::connection::{Config, Connection, Event, ServerOrigin, reset_token};
-use quic_recovery::Instant;
-use quic_wire::{
+use quicst_recovery::Instant;
+use quicst_wire::{
     ConnectionId, Header, PacketType, VERSION_1, Writer, parse_invariants, write_retry,
     write_version_negotiation,
 };
@@ -55,6 +55,9 @@ const MAX_STATELESS_QUEUE: usize = 32;
 /// Datagrams one connection may send in a row before the next connection gets a turn.
 const BURST: u32 = 64;
 
+/// Accepts and dials connections on one local address: it routes incoming datagrams to their
+/// connection, answers Retry, Version Negotiation and Stateless Reset, and hands out what each
+/// connection wants to send. Like the connections, it does no I/O and reads no clock.
 pub struct Endpoint {
     cfg: Config,
     server_tls: Option<Arc<rustls::ServerConfig>>,
@@ -344,7 +347,7 @@ impl Endpoint {
             return;
         }
         let mut pkt = w.written().to_vec();
-        let Ok(tag) = quic_crypto::retry_integrity_tag(h.dcid.as_slice(), &pkt) else {
+        let Ok(tag) = quicst_crypto::retry_integrity_tag(h.dcid.as_slice(), &pkt) else {
             return;
         };
         pkt.extend_from_slice(&tag);
@@ -771,7 +774,7 @@ fn initial_authentic(datagram: &[u8]) -> bool {
     if h.packet_type != PacketType::Initial || h.packet_len > datagram.len() {
         return false;
     }
-    let (_, recv) = quic_crypto::initial_keys(h.dcid.as_slice(), quic_crypto::Side::Server);
+    let (_, recv) = quicst_crypto::initial_keys(h.dcid.as_slice(), quicst_crypto::Side::Server);
     let mut pkt = datagram[..h.packet_len].to_vec();
     let Ok(pn_len) = recv.header.unprotect(&mut pkt, h.pn_offset) else {
         return false;
@@ -779,7 +782,7 @@ fn initial_authentic(datagram: &[u8]) -> bool {
     let trunc = pkt[h.pn_offset..h.pn_offset + pn_len]
         .iter()
         .fold(0u64, |a, b| (a << 8) | u64::from(*b));
-    let pn = quic_wire::decode_packet_number(None, trunc, pn_len);
+    let pn = quicst_wire::decode_packet_number(None, trunc, pn_len);
     recv.packet
         .open_in_place(pn, &mut pkt, h.pn_offset + pn_len)
         .is_ok()

@@ -3,9 +3,9 @@
 //! its datagrams, resets, loss and reordering, while the application accepts, rejects, reads,
 //! writes and closes.
 use libfuzzer_sys::fuzz_target;
-use quic_harness::certs::Identity;
-use quic_proto::{Config, Connection, Dir, Instant};
-use quic_wt::{Request, Session, Settings};
+use quicst_harness::certs::Identity;
+use quicst_proto::{Config, Connection, Dir, Instant};
+use quicst_wt::{Request, Session, Settings};
 use rustls::RootCertStore;
 use rustls::pki_types::ServerName;
 use std::sync::{Arc, OnceLock};
@@ -19,7 +19,7 @@ fn tls() -> Tls {
         let id = Identity::self_signed(&["localhost"]).unwrap();
         let mut roots = RootCertStore::empty();
         roots.add(id.cert.clone()).unwrap();
-        let p = quic_proto::default_provider();
+        let p = quicst_proto::default_provider();
         let mut s = rustls::ServerConfig::builder_with_provider(p.clone())
             .with_protocol_versions(&[&rustls::version::TLS13])
             .unwrap()
@@ -134,20 +134,22 @@ fuzz_target!(|data: &[u8]| {
     let mut pair = Pair::connect();
     let mut session = Session::server();
     // The handshake is over before the session sees the connection.
-    session.on_event(&mut pair.conn[1], pair.now, quic_proto::Event::Connected);
+    session.on_event(&mut pair.conn[1], pair.now, quicst_proto::Event::Connected);
     let mut out = vec![0u8; 4096];
     // Start states: nothing sent; settings and a request sent.
     if input.byte().unwrap_or(0) & 1 == 1 {
         let mut settings = Vec::new();
         Settings::client().encode(&mut settings);
         let mut request = Vec::new();
-        Request {
-            protocol: "webtransport-h3".into(),
-            scheme: "https".into(),
-            authority: "localhost".into(),
-            path: "/".into(),
-            origin: None,
-            protocols: vec!["a".into()],
+        {
+            let mut c = Request::default();
+            c.protocol = "webtransport-h3".into();
+            c.scheme = "https".into();
+            c.authority = "localhost".into();
+            c.path = "/".into();
+            c.origin = None;
+            c.protocols = vec!["a".into()];
+            c
         }
         .encode(&mut request);
         for (dir, bytes) in [(Dir::Bi, request), (Dir::Uni, settings)] {

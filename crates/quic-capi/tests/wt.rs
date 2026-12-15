@@ -1,10 +1,10 @@
-//! The C API as a WebTransport server, driven through its sans-I/O functions by a `quic-wt`
+//! The C API as a WebTransport server, driven through its sans-I/O functions by a `quicst-wt`
 //! client in the same process.
 
-use quic_harness::certs::Identity;
-use quic_proto::{Config, Connection, Dir, Instant};
-use quic_wt::{ConnectRequest, Session, WtEvent};
-use quicst::*;
+use quicst_capi::*;
+use quicst_harness::certs::Identity;
+use quicst_proto::{Config, Connection, Dir, Instant};
+use quicst_wt::{ConnectRequest, Session, WtEvent};
 use rustls::RootCertStore;
 use rustls::pki_types::ServerName;
 use std::ffi::{CStr, CString, c_char};
@@ -40,7 +40,7 @@ struct Client {
     conn: Connection,
     wt: Option<Session>,
     events: Vec<WtEvent>,
-    raw: Vec<quic_proto::Event>,
+    raw: Vec<quicst_proto::Event>,
 }
 
 struct Net {
@@ -111,7 +111,7 @@ impl Net {
 
     #[allow(deprecated)]
     fn connect(&mut self, alpn: &str, wt: Option<Session>) -> usize {
-        let p = quic_proto::default_provider();
+        let p = quicst_proto::default_provider();
         let mut tls = rustls::ClientConfig::builder_with_provider(p)
             .with_protocol_versions(&[&rustls::version::TLS13])
             .unwrap()
@@ -250,11 +250,13 @@ impl Net {
 }
 
 fn session_request() -> Session {
-    Session::client(ConnectRequest {
-        authority: "localhost".into(),
-        path: "/live".into(),
-        origin: Some("https://example.test".into()),
-        protocols: vec!["moqt-18".into(), "moqt-17".into()],
+    Session::client({
+        let mut c = ConnectRequest::default();
+        c.authority = "localhost".into();
+        c.path = "/live".into();
+        c.origin = Some("https://example.test".into());
+        c.protocols = vec!["moqt-18".into(), "moqt-17".into()];
+        c
     })
 }
 
@@ -344,10 +346,8 @@ fn request_accept_streams_datagrams_and_close() {
     }));
 
     // Datagrams, both ways, sized without the session prefix.
-    let mut info = QsConnInfo {
-        struct_size: std::mem::size_of::<QsConnInfo>(),
-        ..QsConnInfo::default()
-    };
+    let mut info = QsConnInfo::default();
+    info.struct_size = std::mem::size_of::<QsConnInfo>();
     assert_eq!(unsafe { qs_conn_get_stats(net.server, conn, &mut info) }, 0);
     let (s, c) = net.wt(i);
     assert!(info.max_datagram_payload > 1000);

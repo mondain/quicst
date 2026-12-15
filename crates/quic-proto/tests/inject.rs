@@ -4,10 +4,10 @@
 //! pass decryption and reach the frame handlers. The endpoint must answer with errors or closes
 //! and never panic, and it must keep serving honest clients afterwards.
 
-use quic_crypto::{Side, initial_keys};
-use quic_harness::certs::Identity;
-use quic_proto::{Config, Endpoint, Event, Instant};
-use quic_wire::{ConnectionId, PacketType, VERSION_1, VarInt, Writer, write_long};
+use quicst_crypto::{Side, initial_keys};
+use quicst_harness::certs::Identity;
+use quicst_proto::{Config, Endpoint, Event, Instant};
+use quicst_wire::{ConnectionId, PacketType, VERSION_1, VarInt, Writer, write_long};
 use rustls::RootCertStore;
 use rustls::pki_types::ServerName;
 use std::net::SocketAddr;
@@ -31,7 +31,7 @@ fn tls() -> (Arc<rustls::ClientConfig>, Arc<rustls::ServerConfig>) {
     let id = Identity::self_signed(&["localhost"]).unwrap();
     let mut roots = RootCertStore::empty();
     roots.add(id.cert.clone()).unwrap();
-    let p = quic_proto::default_provider();
+    let p = quicst_proto::default_provider();
     let mut s = rustls::ServerConfig::builder_with_provider(p.clone())
         .with_protocol_versions(&[&rustls::version::TLS13])
         .unwrap()
@@ -164,9 +164,10 @@ fn fresh_initial_from(rng: &mut Rng, i: u64) -> Vec<u8> {
 #[test]
 fn a_flood_of_initials_is_capped_and_then_asked_to_retry() {
     let (_, stls) = tls();
-    let cfg = Config {
-        max_pending_handshakes: 2,
-        ..Config::default()
+    let cfg = {
+        let mut c = Config::default();
+        c.max_pending_handshakes = 2;
+        c
     };
     let mut server = Endpoint::new(cfg, Some(stls));
     let now = Instant::from_micros(1_000_000);
@@ -195,9 +196,10 @@ fn a_flood_of_initials_is_capped_and_then_asked_to_retry() {
 #[test]
 fn the_connection_cap_drops_new_initials() {
     let (_, stls) = tls();
-    let cfg = Config {
-        max_connections: 3,
-        ..Config::default()
+    let cfg = {
+        let mut c = Config::default();
+        c.max_connections = 3;
+        c
     };
     let mut server = Endpoint::new(cfg, Some(stls));
     let now = Instant::from_micros(1_000_000);

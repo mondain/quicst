@@ -14,13 +14,13 @@ Include what you can: affected version or commit, a description, steps or a pack
 
 ## Scope
 
-In scope: the Rust crates in this repository (`quic-wire`, `quic-crypto`, `quic-recovery`, `quic-udp`, `quic-proto`, `quic-driver`, `quic-wt`), the C API (`quic-capi`) and the JNI layer (`quic-jni`). Typical issues: memory-safety bugs in the FFI crates, panics or unbounded resource use reachable from the network, amplification or reflection, and protocol violations that weaken the guarantees of RFC 9000 and RFC 9001.
+In scope: the Rust crates in this repository (`quicst`, `quicst-wire`, `quicst-crypto`, `quicst-recovery`, `quicst-udp`, `quicst-proto`, `quicst-driver`, `quicst-wt`), the C API (`quicst-capi`) and the JNI layer (`quicst-jni`). Typical issues: memory-safety bugs in the FFI crates, panics or unbounded resource use reachable from the network, amplification or reflection, and protocol violations that weaken the guarantees of RFC 9000 and RFC 9001.
 
-Out of scope: the test and benchmark tools (`quic-perf`, `quic-harness`), vulnerabilities in third-party stacks used as test peers (picoquic, msquic, kuic), and weaknesses in dependencies that have their own reporting channels (report those upstream).
+Out of scope: the test and benchmark tools (`quicst-perf`, `quicst-harness`), vulnerabilities in third-party stacks used as test peers (picoquic, msquic, kuic), and weaknesses in dependencies that have their own reporting channels (report those upstream).
 
 ## Hardening already in place
 
-- The core crates forbid `unsafe` code; `unsafe` is confined to `quic-udp`, `quic-capi` and `quic-jni`.
+- The core crates forbid `unsafe` code; `unsafe` is confined to `quicst-udp`, `quicst-capi` and `quicst-jni`.
 - Handshake timeout, connection and pending-handshake caps, automatic Retry under load, Initial authentication before state is created, bounded receive buffers and queues, replay floor, and optimistic-ACK detection.
 - Parsers are covered by randomized mutation tests in CI; coverage-guided fuzz targets live in `fuzz/`.
 

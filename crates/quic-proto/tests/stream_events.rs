@@ -1,7 +1,7 @@
 //! Per-stream commit and close reports.
 mod common;
 use common::Net;
-use quic_proto::{Dir, Event};
+use quicst_proto::{Dir, Event};
 use std::time::Duration;
 
 #[test]
@@ -36,9 +36,10 @@ fn a_stream_is_committed_when_its_fin_is_acked_and_closed_when_both_halves_are_d
 }
 
 fn drain_net() -> Net {
-    let cfg = quic_proto::Config {
-        stream_drained_events: true,
-        ..quic_proto::Config::default()
+    let cfg = {
+        let mut c = quicst_proto::Config::default();
+        c.stream_drained_events = true;
+        c
     };
     Net::with_config(cfg.clone(), cfg)
 }

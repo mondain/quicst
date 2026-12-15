@@ -45,6 +45,7 @@ pub struct PreferredAddress {
 /// Transport parameters. `None` means the parameter was absent, so its default applies; the
 /// accessor methods return the effective values. Unknown parameters are skipped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct TransportParams {
     /// Server only: the DCID of the client's first Initial.
     pub original_destination_connection_id: Option<ConnectionId>,

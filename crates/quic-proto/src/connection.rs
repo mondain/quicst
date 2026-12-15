@@ -5,11 +5,11 @@ use crate::ranges::RangeSet;
 use crate::recvbuf::RecvBuf;
 use crate::sendbuf::SendBuf;
 use crate::tls::Tls;
-use quic_recovery::{
+use quicst_recovery::{
     AnyController, Config as RecConfig, Controller, Instant, Pacer, Recovery, SentPacket,
     Space as RSpace, TimeoutAction,
 };
-use quic_wire::{
+use quicst_wire::{
     ConnectionCloseFrame, ConnectionId, Frame, Frames, Header, PacketType, TransportParams,
     VERSION_1, VarInt, Writer, decode_packet_number, packet_number_len, write_ack, write_long,
     write_short,
@@ -65,6 +65,7 @@ pub enum Dir {
 
 /// Connection settings and the transport parameters we advertise.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Config {
     /// Idle timeout (0 disables).
     pub max_idle_timeout: Duration,
@@ -86,7 +87,7 @@ pub struct Config {
     /// Length of our connection IDs.
     pub cid_len: usize,
     /// Worker index placed in the first byte of every connection ID this side issues, so a
-    /// `SO_REUSEPORT` socket group steered by `quic-udp`'s connection ID filter delivers every
+    /// `SO_REUSEPORT` socket group steered by `quicst-udp`'s connection ID filter delivers every
     /// packet of the connection (including after a migration) to the worker that owns it. `None`:
     /// fully random IDs.
     pub cid_shard: Option<u8>,
@@ -97,7 +98,7 @@ pub struct Config {
     /// and at the peer stay quiet (zero: never).
     pub keep_alive_interval: Duration,
     /// Congestion control algorithm (default NewReno).
-    pub congestion_control: quic_recovery::Algorithm,
+    pub congestion_control: quicst_recovery::Algorithm,
     /// Mark packets ECT(0) and act on the peer's ECN feedback (needs an I/O layer that sets and
     /// reads the TOS byte; without one validation simply fails and marking stops).
     pub ecn: bool,
@@ -145,7 +146,7 @@ impl Default for Config {
             cid_shard: None,
             active_cid_limit: 4,
             keep_alive_interval: Duration::ZERO,
-            congestion_control: quic_recovery::Algorithm::NewReno,
+            congestion_control: quicst_recovery::Algorithm::NewReno,
             ecn: true,
             reliable_reset: true,
             stream_drained_events: false,
@@ -162,6 +163,7 @@ impl Default for Config {
 
 /// Why a connection ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CloseReason {
     /// Error code (transport or application).
     pub code: u64,
@@ -175,6 +177,7 @@ pub struct CloseReason {
 
 /// Things the application should react to.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Event {
     /// The handshake finished.
     Connected,
@@ -404,6 +407,7 @@ pub mod ecn {
 
 /// Where ECN validation stands for the path (RFC 9000 section 13.4.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum EcnStatus {
     /// Disabled by configuration.
     Off,
@@ -615,6 +619,7 @@ struct Stream {
 
 /// Counters for diagnostics.
 #[derive(Debug, Default, Clone, Copy)]
+#[non_exhaustive]
 pub struct Stats {
     /// Datagrams received.
     pub datagrams_recv: u64,
@@ -894,10 +899,11 @@ impl Connection {
         now: Instant,
     ) -> Self {
         let mtu = cfg.max_udp_payload.max(MIN_INITIAL);
-        let rec_cfg = RecConfig {
-            max_datagram_size: mtu as u64,
-            is_server: side == Side::Server,
-            ..RecConfig::default()
+        let rec_cfg = {
+            let mut c = RecConfig::default();
+            c.max_datagram_size = mtu as u64;
+            c.is_server = side == Side::Server;
+            c
         };
         let recovery = Recovery::new(
             rec_cfg,
@@ -1011,11 +1017,11 @@ impl Connection {
 
     fn install_initial_keys(&mut self) {
         let side = if self.side == Side::Client {
-            quic_crypto::Side::Client
+            quicst_crypto::Side::Client
         } else {
-            quic_crypto::Side::Server
+            quicst_crypto::Side::Server
         };
-        let (send, recv) = quic_crypto::initial_keys(self.odcid.as_slice(), side);
+        let (send, recv) = quicst_crypto::initial_keys(self.odcid.as_slice(), side);
         self.spaces[0].send = Some(DirKeys::from_own(send));
         self.spaces[0].recv = Some(DirKeys::from_own(recv));
     }
@@ -1729,6 +1735,8 @@ impl Connection {
                     self.events.push_back(Event::DatagramReceived);
                 }
             }
+            // `Frame` may gain variants; one the parser knows and we do not must not be ignored.
+            _ => return Err((FRAME_ENCODING_ERROR, "frame type not handled")),
         }
         Ok(())
     }
@@ -2478,6 +2486,7 @@ impl Connection {
                     }
                 }
                 TimeoutAction::None => {}
+                _ => {}
             }
         }
     }
@@ -2771,7 +2780,7 @@ impl Connection {
         {
             return;
         }
-        match quic_crypto::retry_integrity_tag(self.orig_odcid.as_slice(), body) {
+        match quicst_crypto::retry_integrity_tag(self.orig_odcid.as_slice(), body) {
             Ok(expect) if expect[..] == *tag => {}
             _ => return,
         }
@@ -3242,7 +3251,7 @@ impl Connection {
 
     /// Whether the peer's ECN counts report new CE marks (a congestion signal, RFC 9002
     /// section 7.1). Counts that went backwards are caught by [`Self::ecn_validate`].
-    fn ecn_counts_increased_ce(&self, c: Option<quic_wire::EcnCounts>) -> bool {
+    fn ecn_counts_increased_ce(&self, c: Option<quicst_wire::EcnCounts>) -> bool {
         if self.ecn.status == EcnStatus::Off || self.ecn.status == EcnStatus::Failed {
             return false;
         }
@@ -3251,7 +3260,7 @@ impl Connection {
 
     /// RFC 9000 section 13.4.2: check the counts of an ACK against the marked packets it
     /// newly acknowledged. Any inconsistency turns marking off for the connection.
-    fn ecn_validate(&mut self, c: Option<quic_wire::EcnCounts>) {
+    fn ecn_validate(&mut self, c: Option<quicst_wire::EcnCounts>) {
         if matches!(self.ecn.status, EcnStatus::Off | EcnStatus::Failed) {
             return;
         }
@@ -3796,7 +3805,7 @@ impl Connection {
             let sp = &mut self.spaces[i];
             let counts = if sp.ecn_in.iter().any(|&n| n > 0) {
                 let v = |n: u64| VarInt::new(n).unwrap_or(VarInt::ZERO);
-                Some(quic_wire::EcnCounts {
+                Some(quicst_wire::EcnCounts {
                     ect0: v(sp.ecn_in[0]),
                     ect1: v(sp.ecn_in[1]),
                     ce: v(sp.ecn_in[2]),
@@ -4038,6 +4047,7 @@ impl Connection {
 
 /// Why a server could not accept a first datagram.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum AcceptError {
     /// The datagram is shorter than the 1200 bytes an Initial requires.
     TooShort,
@@ -4049,6 +4059,7 @@ pub enum AcceptError {
 
 /// Stream operation errors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum StreamError {
     /// No such stream, or it does not support this operation.
     Unknown,
@@ -4099,20 +4110,21 @@ fn encode_params(
     origin: &ServerOrigin,
 ) -> Vec<u8> {
     let v = VarInt::new;
-    let mut p = TransportParams {
-        max_idle_timeout: v(cfg.max_idle_timeout.as_millis() as u64),
-        max_udp_payload_size: v(cfg.max_udp_payload.max(cfg.max_mtu) as u64),
-        initial_max_data: v(cfg.initial_max_data),
-        initial_max_stream_data_bidi_local: v(cfg.initial_max_stream_data),
-        initial_max_stream_data_bidi_remote: v(cfg.initial_max_stream_data),
-        initial_max_stream_data_uni: v(cfg.initial_max_stream_data),
-        initial_max_streams_bidi: v(cfg.initial_max_streams_bidi),
-        initial_max_streams_uni: v(cfg.initial_max_streams_uni),
-        initial_source_connection_id: Some(*scid),
-        active_connection_id_limit: v(cfg.active_cid_limit.max(2)),
-        max_datagram_frame_size: cfg.max_datagram_frame_size.and_then(v),
-        reset_stream_at: cfg.reliable_reset,
-        ..TransportParams::default()
+    let mut p = {
+        let mut c = TransportParams::default();
+        c.max_idle_timeout = v(cfg.max_idle_timeout.as_millis() as u64);
+        c.max_udp_payload_size = v(cfg.max_udp_payload.max(cfg.max_mtu) as u64);
+        c.initial_max_data = v(cfg.initial_max_data);
+        c.initial_max_stream_data_bidi_local = v(cfg.initial_max_stream_data);
+        c.initial_max_stream_data_bidi_remote = v(cfg.initial_max_stream_data);
+        c.initial_max_stream_data_uni = v(cfg.initial_max_stream_data);
+        c.initial_max_streams_bidi = v(cfg.initial_max_streams_bidi);
+        c.initial_max_streams_uni = v(cfg.initial_max_streams_uni);
+        c.initial_source_connection_id = Some(*scid);
+        c.active_connection_id_limit = v(cfg.active_cid_limit.max(2));
+        c.max_datagram_frame_size = cfg.max_datagram_frame_size.and_then(v);
+        c.reset_stream_at = cfg.reliable_reset;
+        c
     };
     if side == Side::Server {
         let token = origin.reset_key.map_or_else(
@@ -4127,7 +4139,7 @@ fn encode_params(
         p.original_destination_connection_id = origin.original_dcid;
         p.retry_source_connection_id = origin.retry_scid;
         if let Some((addr, cid, reset_token)) = pref {
-            let mut pa = quic_wire::PreferredAddress {
+            let mut pa = quicst_wire::PreferredAddress {
                 ipv4: [0; 4],
                 ipv4_port: 0,
                 ipv6: [0; 16],

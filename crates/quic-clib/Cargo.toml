@@ -1,0 +1,22 @@
+[package]
+name = "quicst-clib"
+version = "0.3.0"
+description = "Builds the quicst C library (libquicst) from quicst-capi"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+# libquicst.so, libquicst.dylib, libquicst.a, quicst.dll. A package of its own because the name
+# "quicst" belongs to the Rust crate on crates.io, and cargo names these files after the target.
+name = "quicst"
+crate-type = ["cdylib", "staticlib"]
+doc = false
+doctest = false
+
+[dependencies]
+quicst-capi = { workspace = true }
+
+[features]
+post-quantum = ["quicst-capi/post-quantum"]

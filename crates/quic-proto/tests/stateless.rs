@@ -1,8 +1,8 @@
 //! Stateless responses: Retry, Version Negotiation and Stateless Reset.
 
-use quic_harness::certs::Identity;
-use quic_proto::{Config, Dir, Endpoint, Event, Handle, Instant};
-use quic_wire::{Header, PacketType, VERSION_1, Writer, write_version_negotiation};
+use quicst_harness::certs::Identity;
+use quicst_proto::{Config, Dir, Endpoint, Event, Handle, Instant};
+use quicst_wire::{Header, PacketType, VERSION_1, Writer, write_version_negotiation};
 use rustls::RootCertStore;
 use rustls::pki_types::ServerName;
 use std::net::SocketAddr;
@@ -13,7 +13,7 @@ fn tls() -> (Arc<rustls::ClientConfig>, Arc<rustls::ServerConfig>) {
     let id = Identity::self_signed(&["localhost"]).unwrap();
     let mut roots = RootCertStore::empty();
     roots.add(id.cert.clone()).unwrap();
-    let p = quic_proto::default_provider();
+    let p = quicst_proto::default_provider();
     let mut s = rustls::ServerConfig::builder_with_provider(p.clone())
         .with_protocol_versions(&[&rustls::version::TLS13])
         .unwrap()
@@ -215,7 +215,7 @@ fn a_forged_retry_is_ignored() {
     // A Retry addressed to the client but with a garbage integrity tag.
     let mut out = [0u8; 128];
     let mut w = Writer::new(&mut out);
-    quic_wire::write_retry(&mut w, VERSION_1, &h.scid, &h.dcid, b"token", 0).unwrap();
+    quicst_wire::write_retry(&mut w, VERSION_1, &h.scid, &h.dcid, b"token", 0).unwrap();
     let mut pkt = w.written().to_vec();
     pkt.extend_from_slice(&[0xaa; 16]);
     r.client.handle_datagram(r.now, r.saddr, &mut pkt);

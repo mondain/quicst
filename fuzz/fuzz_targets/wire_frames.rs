@@ -1,6 +1,6 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use quic_wire::{Frame, Reader, TransportParams, Writer};
+use quicst_wire::{Frame, Reader, TransportParams, Writer};
 
 fuzz_target!(|data: &[u8]| {
     let mut r = Reader::new(data);

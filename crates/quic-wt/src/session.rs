@@ -6,8 +6,8 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
-use quic_proto::{Connection, Dir, Event, Instant, SharedBytes, StreamError};
-use quic_wire::VarInt;
+use quicst_proto::{Connection, Dir, Event, Instant, SharedBytes, StreamError};
+use quicst_wire::VarInt;
 
 use crate::code::*;
 use crate::wire::{get_varint, put_varint};
@@ -37,9 +37,13 @@ const MAX_DATAGRAM_BYTES: usize = 1 << 20;
 
 /// What a client asks for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ConnectRequest {
+    /// Host and port of the server.
     pub authority: String,
+    /// Path of the session.
     pub path: String,
+    /// The `Origin` header to send, if any.
     pub origin: Option<String>,
     /// Application protocols to offer, most wanted first.
     pub protocols: Vec<String>,
@@ -47,33 +51,51 @@ pub struct ConnectRequest {
 
 /// Things the application should react to.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum WtEvent {
     /// Server: a session request waits for [`Session::accept`] or [`Session::reject`].
     Requested,
+    /// The session is open.
     Established,
+    /// The peer opened a stream of the session.
     StreamOpened(u64),
+    /// Data or the end of a stream is readable.
     StreamReadable(u64),
+    /// The peer reset a stream, with an application code.
     StreamReset(u64, u32),
+    /// The peer asked us to stop sending on a stream, with an application code.
     StreamStopped(u64, u32),
+    /// Everything sent on a stream, and its end, was acknowledged.
     StreamCommitted(u64),
+    /// A stream is finished in both directions and forgotten.
     StreamClosed(u64),
+    /// A stream's send queue emptied.
     StreamDrained(u64),
+    /// A datagram can be taken with [`Session::recv_datagram`].
     DatagramReceived,
     /// The session is over. `app`: `code` is the application's close code.
     Closed {
+        /// The close code: the application's if `app`, otherwise an HTTP/3 or QUIC connection
+        /// error code cut to 32 bits.
         code: u32,
+        /// The reason, for logs.
         reason: String,
+        /// Whether `code` is the application's own close code.
         app: bool,
+        /// Whether the peer ended the session.
         remote: bool,
     },
 }
 
+/// Why a call on a session failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum WtError {
     /// The session is not in a state that allows the call.
     State,
     /// The protocol was not among those offered.
     Protocol,
+    /// The underlying QUIC stream refused it.
     Stream(StreamError),
 }
 
@@ -156,6 +178,8 @@ impl Datagrams {
     }
 }
 
+/// One WebTransport session over one QUIC connection, server or client. It does no I/O: the
+/// caller passes it the connection and the connection's events.
 pub struct Session {
     server: bool,
     want: Option<ConnectRequest>,
@@ -193,10 +217,12 @@ pub struct Session {
 }
 
 impl Session {
+    /// A server session, waiting for a request.
     pub fn server() -> Self {
         Self::new(true, None, Settings::server())
     }
 
+    /// A client session that sends `req` once the connection is up.
     pub fn client(req: ConnectRequest) -> Self {
         Self::new(false, Some(req), Settings::client())
     }
@@ -230,6 +256,7 @@ impl Session {
         }
     }
 
+    /// The next thing the application should react to.
     pub fn poll_event(&mut self) -> Option<WtEvent> {
         self.events.pop_front()
     }
@@ -239,10 +266,12 @@ impl Session {
         self.request.as_ref()
     }
 
+    /// The draft in use, once negotiated.
     pub fn draft(&self) -> Option<Draft> {
         self.draft
     }
 
+    /// The application protocol in use, if any.
     pub fn protocol(&self) -> Option<&str> {
         self.protocol.as_deref()
     }
@@ -394,6 +423,7 @@ impl Session {
             .ok_or(StreamError::Unknown)
     }
 
+    /// Read from a stream into `out`: the bytes read, and whether the stream ended.
     pub fn stream_read(
         &mut self,
         conn: &mut Connection,
@@ -407,6 +437,7 @@ impl Session {
         conn.stream_read(id, out)
     }
 
+    /// Write to a stream; returns how much was taken.
     pub fn stream_write(
         &mut self,
         conn: &mut Connection,
@@ -417,6 +448,7 @@ impl Session {
         conn.stream_write(id, data)
     }
 
+    /// Write part of a shared buffer without copying it; returns how much was taken.
     pub fn stream_write_shared(
         &mut self,
         conn: &mut Connection,
@@ -429,6 +461,7 @@ impl Session {
         conn.stream_write_shared(id, buf, start, end)
     }
 
+    /// Set the send priority of a stream: lower keys are sent first.
     pub fn stream_set_priority(
         &mut self,
         conn: &mut Connection,
@@ -439,6 +472,7 @@ impl Session {
         conn.stream_set_priority(id, key)
     }
 
+    /// End the send side of a stream.
     pub fn stream_finish(&mut self, conn: &mut Connection, id: u64) -> Result<(), StreamError> {
         self.app(id)?;
         conn.stream_finish(id)
@@ -475,6 +509,7 @@ impl Session {
         conn.stream_reset_at(id, app_to_h3(draft, code), prefix.saturating_add(reliable))
     }
 
+    /// Ask the peer to stop sending on a stream, with application code `code`.
     pub fn stream_stop_sending(
         &mut self,
         conn: &mut Connection,
@@ -508,6 +543,7 @@ impl Session {
         conn.send_datagram(d)
     }
 
+    /// The next received datagram, oldest first.
     pub fn recv_datagram(&mut self) -> Option<Vec<u8>> {
         self.datagrams.pop()
     }
@@ -518,6 +554,7 @@ impl Session {
         conn.max_datagram_payload()?.checked_sub(id_len)
     }
 
+    /// Feed the session an event of its connection.
     pub fn on_event(&mut self, conn: &mut Connection, now: Instant, ev: Event) {
         let result = match ev {
             Event::Connected => {
@@ -565,6 +602,8 @@ impl Session {
                 Ok(())
             }
             Event::DatagramReceived => self.on_datagrams(conn),
+            // An event added to the engine later means nothing to the session yet.
+            _ => Ok(()),
         };
         if let Err(e) = result {
             self.fail(conn, now, e);
@@ -598,6 +637,7 @@ impl Session {
         }
     }
 
+    /// When the session next wants to be called for a timeout, if ever.
     pub fn poll_timeout(&self) -> Option<Instant> {
         self.close_at
     }

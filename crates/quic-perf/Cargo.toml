@@ -1,5 +1,5 @@
 [package]
-name = "quic-perf"
+name = "quicst-perf"
 version = "0.3.0"
 description = "QUIC performance protocol (draft-banks-quic-performance, ALPN perf) server and client on kuic"
 edition.workspace = true
@@ -7,18 +7,22 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[[bin]]
+name = "quic-perf"
+path = "src/main.rs"
+
 [dependencies]
 bytes = "1"
 kio = "0.7"
 kongest = "=0.1.2"
 kuic = "=0.1.2"
-quic-harness = { path = "../quic-harness" }
-quic-proto = { path = "../quic-proto" }
-quic-driver = { path = "../quic-driver" }
+quicst-harness = { workspace = true }
+quicst-proto = { workspace = true }
+quicst-driver = { workspace = true }
 rustls = { version = "0.23.47", default-features = false, features = ["std"] }
 
 [features]
 # Count live heap bytes in the perf binary (printed by `server --verbose 1` once a second).
 heap-stats = []
 # Offer the hybrid post-quantum group X25519MLKEM768, preferred (see quic-proto).
-post-quantum = ["quic-proto/post-quantum"]
+post-quantum = ["quicst-proto/post-quantum"]

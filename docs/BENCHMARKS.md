@@ -60,7 +60,7 @@ Findings that affect later runs:
 
 ## Interop results for our own engine (2026-12-11)
 
-`quic-perf --engine own` (this project's `quic-proto` engine, std UDP driver) against the same unmodified references, loopback. Reproduce with `tools/interop.sh` (needs `cargo build -p quic-perf --release`). 41 of 41 cases pass (33 against picoquic and msquic, 8 against kuic; 5 of them use Retry, 5 run with automatic key updates every 500 packets):
+`quic-perf --engine own` (this project's `quic-proto` engine, std UDP driver) against the same unmodified references, loopback. Reproduce with `tools/interop.sh` (needs `cargo build -p quicst-perf --release`). 41 of 41 cases pass (33 against picoquic and msquic, 8 against kuic; 5 of them use Retry, 5 run with automatic key updates every 500 packets):
 
 | Direction | Cases |
 |---|---|
@@ -361,7 +361,7 @@ a reset stream) and `Event::StreamClosed` (finished in both directions and forgo
 
 ## sendmmsg fan-out (2026-12-12)
 
-`cargo test -p quic-udp --release fanout -- --ignored --nocapture`: one socket sends to 64 loopback peers, `send` per message against one `send_many` (32 messages per `sendmmsg`), best of 5, nanoseconds per datagram. The time includes draining the 64 receive queues, which dominates on loopback, so the true saving on the sending side is larger than shown but not measured separately.
+`cargo test -p quicst-udp --release fanout -- --ignored --nocapture`: one socket sends to 64 loopback peers, `send` per message against one `send_many` (32 messages per `sendmmsg`), best of 5, nanoseconds per datagram. The time includes draining the 64 receive queues, which dominates on loopback, so the true saving on the sending side is larger than shown but not measured separately.
 
 | Datagrams per message | `send` | `send_many` | Change |
 |---|---|---|---|
@@ -373,7 +373,7 @@ Not measured: a NIC rather than loopback, a real relay workload, CPU time of the
 
 ### recvmmsg fan-in
 
-`cargo test -p quic-udp --release recv_fanin -- --ignored --nocapture`: 64 senders, one 200-byte datagram each per round, one receiver; time spent in the receive calls only, best of 5. `recv` 501 ns per datagram, `recv_many` (up to 8 slots of 64 KiB per call) 398 ns, about 21% less. GRO does not help here because the datagrams come from different peers. Loopback only; not the default yet. By the ADR-0002 rule (adopt only on a clear win) it stays opt-in. The test suite passes with `QUIC_SENDMMSG=1` as well.
+`cargo test -p quicst-udp --release recv_fanin -- --ignored --nocapture`: 64 senders, one 200-byte datagram each per round, one receiver; time spent in the receive calls only, best of 5. `recv` 501 ns per datagram, `recv_many` (up to 8 slots of 64 KiB per call) 398 ns, about 21% less. GRO does not help here because the datagrams come from different peers. Loopback only; not the default yet. By the ADR-0002 rule (adopt only on a clear win) it stays opt-in. The test suite passes with `QUIC_SENDMMSG=1` as well.
 
 ## Full re-run after sendmmsg, recvmmsg, SO_REUSEPORT, drain events, post-quantum (2026-12-12)
 

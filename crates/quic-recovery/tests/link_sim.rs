@@ -3,7 +3,7 @@
 //! second packet. Checks that recovery never wedges and its accounting stays consistent.
 
 use core::time::Duration;
-use quic_recovery::{Algorithm, AnyController, Config, Instant, Recovery, Space, TimeoutAction};
+use quicst_recovery::{Algorithm, AnyController, Config, Instant, Recovery, Space, TimeoutAction};
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, BinaryHeap};
 
@@ -44,9 +44,10 @@ fn run_with(
     one_way_ms: u64,
     seed: u64,
 ) -> Outcome {
-    let cfg = Config {
-        is_server: true,
-        ..Config::default()
+    let cfg = {
+        let mut c = Config::default();
+        c.is_server = true;
+        c
     };
     let mut r: Recovery<AnyController> =
         Recovery::new(cfg, AnyController::new(algo, cfg.max_datagram_size));

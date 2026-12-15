@@ -1,8 +1,8 @@
 mod common;
 
 use common::*;
-use quic_proto::{Dir, Event};
-use quic_wt::{Capsule, Session, Settings, WtError, WtEvent};
+use quicst_proto::{Dir, Event};
+use quicst_wt::{Capsule, Session, Settings, WtError, WtEvent};
 
 fn up() -> Net {
     let mut net = Net::pair();

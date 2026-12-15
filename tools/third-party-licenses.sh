@@ -30,13 +30,13 @@ def cargo(*args):
     return subprocess.run(["cargo", *args], check=True, capture_output=True, text=True).stdout
 
 linked = set()
-for package in ("quic-capi", "quic-jni"):
+for package in ("quicst-capi", "quicst-jni"):
     for features in ([], ["--features", "post-quantum"]):
         tree = cargo("tree", "--locked", "-p", package, *features, "-e", "normal,no-proc-macro",
                      "--target", "all", "--prefix", "none", "-f", "{p}")
         for line in tree.splitlines():
             parts = line.split()
-            if len(parts) >= 2 and not parts[0].startswith("quic-"):
+            if len(parts) >= 2 and not parts[0].startswith("quicst-"):
                 linked.add((parts[0], parts[1].lstrip("v")))
 
 meta = json.loads(cargo("metadata", "--locked", "--all-features", "--format-version", "1"))

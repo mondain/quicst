@@ -12,7 +12,7 @@ RELAY=${1:-$ROOT/../../github-red5pro/red5-moq-relay}
 [ -f "$RELAY/pom.xml" ] || { echo "relay not found at $RELAY" >&2; exit 2; }
 WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
 
-cargo build --release --manifest-path "$ROOT/Cargo.toml" -p quic-capi -p quic-jni
+cargo build --release --manifest-path "$ROOT/Cargo.toml" -p quicst-clib -p quicst-jni
 c++ -std=c++17 -Wall -Wextra -Werror -I"$ROOT/crates/quic-capi/include" \
   "$ROOT/examples/jni_echo_client.cpp" -L"$ROOT/target/release" -lquicst \
   -Wl,-rpath,"$ROOT/target/release" -o "$WORK/jni_echo_client"

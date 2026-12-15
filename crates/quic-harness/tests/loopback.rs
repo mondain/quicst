@@ -1,7 +1,7 @@
 use std::task::Poll;
 
 use kuic::connection::Connection;
-use quic_harness::Pair;
+use quicst_harness::Pair;
 
 fn ready<T>(poll: impl FnOnce(&kio::Waiter) -> Poll<T>) -> Option<T> {
     match poll(&kio::Waiter::noop()) {
@@ -41,7 +41,7 @@ mod transfer {
     use bytes::{Buf, Bytes};
     use kuic::send::Options;
     use kuic::stream::Dir;
-    use quic_harness::Pair;
+    use quicst_harness::Pair;
 
     fn pattern(len: usize) -> Vec<u8> {
         (0..len).map(|i| (i % 251) as u8).collect()
@@ -158,8 +158,8 @@ mod trust {
     use std::time::Duration;
 
     use kuic::{client, server};
-    use quic_harness::Pair;
-    use quic_harness::certs::Identity;
+    use quicst_harness::Pair;
+    use quicst_harness::certs::Identity;
 
     #[test]
     fn handshake_fails_when_client_trusts_a_different_certificate() {

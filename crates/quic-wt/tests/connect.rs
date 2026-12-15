@@ -1,4 +1,4 @@
-use quic_wt::{Request, Response};
+use quicst_wt::{Request, Response};
 
 /// The field section inside one HEADERS frame.
 fn section(frame: &[u8]) -> &[u8] {
@@ -16,13 +16,15 @@ fn section(frame: &[u8]) -> &[u8] {
 }
 
 fn request() -> Request {
-    Request {
-        protocol: "webtransport-h3".into(),
-        scheme: "https".into(),
-        authority: "relay.example:4433".into(),
-        path: "/moq?x=1".into(),
-        origin: Some("https://player.example".into()),
-        protocols: vec!["moqt-18".into(), "a\"b\\c".into()],
+    {
+        let mut c = Request::default();
+        c.protocol = "webtransport-h3".into();
+        c.scheme = "https".into();
+        c.authority = "relay.example:4433".into();
+        c.path = "/moq?x=1".into();
+        c.origin = Some("https://player.example".into());
+        c.protocols = vec!["moqt-18".into(), "a\"b\\c".into()];
+        c
     }
 }
 
@@ -36,15 +38,19 @@ fn request_round_trip() {
 #[test]
 fn response_round_trip() {
     for r in [
-        Response {
-            status: 200,
-            protocol: Some("moqt-18".into()),
-            d02: true,
+        {
+            let mut c = Response::default();
+            c.status = 200;
+            c.protocol = Some("moqt-18".into());
+            c.d02 = true;
+            c
         },
-        Response {
-            status: 404,
-            protocol: None,
-            d02: false,
+        {
+            let mut c = Response::default();
+            c.status = 404;
+            c.protocol = None;
+            c.d02 = false;
+            c
         },
     ] {
         let mut out = Vec::new();

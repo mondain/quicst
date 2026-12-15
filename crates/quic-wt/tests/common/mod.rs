@@ -1,10 +1,10 @@
 //! Two QUIC connections joined by a virtual-time network, each optionally driven by a Session.
 #![allow(dead_code, deprecated)]
 
-use quic_harness::certs::Identity;
-use quic_proto::default_provider;
-use quic_proto::{Config, Connection, Dir, Event, Instant};
-use quic_wt::{ConnectRequest, Request, Session, Settings, WtError, WtEvent};
+use quicst_harness::certs::Identity;
+use quicst_proto::default_provider;
+use quicst_proto::{Config, Connection, Dir, Event, Instant};
+use quicst_wt::{ConnectRequest, Request, Session, Settings, WtError, WtEvent};
 use rustls::RootCertStore;
 use rustls::pki_types::ServerName;
 use std::collections::VecDeque;
@@ -84,11 +84,13 @@ pub struct Net {
 }
 
 pub fn connect_request() -> ConnectRequest {
-    ConnectRequest {
-        authority: "localhost".into(),
-        path: "/moq".into(),
-        origin: Some("https://player.example".into()),
-        protocols: vec!["moqt-18".into(), "moqt-16".into()],
+    {
+        let mut c = ConnectRequest::default();
+        c.authority = "localhost".into();
+        c.path = "/moq".into();
+        c.origin = Some("https://player.example".into());
+        c.protocols = vec!["moqt-18".into(), "moqt-16".into()];
+        c
     }
 }
 
@@ -278,25 +280,29 @@ impl Net {
 
 pub fn connect_bytes(protocol: &str) -> Vec<u8> {
     let mut b = Vec::new();
-    Request {
-        protocol: protocol.into(),
-        scheme: "https".into(),
-        authority: "localhost".into(),
-        path: "/moq".into(),
-        origin: None,
-        protocols: vec!["moqt-18".into()],
+    {
+        let mut c = Request::default();
+        c.protocol = protocol.into();
+        c.scheme = "https".into();
+        c.authority = "localhost".into();
+        c.path = "/moq".into();
+        c.origin = None;
+        c.protocols = vec!["moqt-18".into()];
+        c
     }
     .encode(&mut b);
     b
 }
 
 pub fn only(d02: bool, d16: bool, d17: bool) -> Settings {
-    Settings {
-        connect_protocol: false,
-        h3_datagram: true,
-        wt_d02: d02,
-        wt_d16: d16,
-        wt_d17: d17,
+    {
+        let mut c = Settings::default();
+        c.connect_protocol = false;
+        c.h3_datagram = true;
+        c.wt_d02 = d02;
+        c.wt_d16 = d16;
+        c.wt_d17 = d17;
+        c
     }
 }
 

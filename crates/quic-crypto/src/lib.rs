@@ -2,7 +2,7 @@
 //! protection, key update and the Retry integrity tag.
 //!
 //! Scope: everything that happens to a packet once a TLS secret exists. The TLS handshake
-//! itself, including key exchange, is behind the TLS backend in `quic-proto`; nothing here
+//! itself, including key exchange, is behind the TLS backend in `quicst-proto`; nothing here
 //! assumes how the secret was agreed, so hybrid post-quantum groups such as X25519MLKEM768
 //! need no change in this crate.
 //!

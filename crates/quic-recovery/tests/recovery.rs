@@ -1,5 +1,5 @@
 use core::time::Duration;
-use quic_recovery::{Config, Controller, Instant, NewReno, Recovery, Space, TimeoutAction};
+use quicst_recovery::{Config, Controller, Instant, NewReno, Recovery, Space, TimeoutAction};
 
 fn t(ms: u64) -> Instant {
     Instant::from_micros(ms * 1000)
@@ -8,9 +8,10 @@ fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
 }
 fn rec(is_server: bool) -> Recovery<NewReno> {
-    let cfg = Config {
-        is_server,
-        ..Config::default()
+    let cfg = {
+        let mut c = Config::default();
+        c.is_server = is_server;
+        c
     };
     Recovery::new(cfg, NewReno::new(cfg.max_datagram_size))
 }

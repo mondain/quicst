@@ -1,11 +1,11 @@
 //! Handshakes with the hybrid post-quantum group X25519MLKEM768 (rind provider).
-//! Run with `cargo test -p quic-proto --features post-quantum --test post_quantum`.
+//! Run with `cargo test -p quicst-proto --features post-quantum --test post_quantum`.
 #![cfg(feature = "post-quantum")]
 #![allow(deprecated)]
 mod common;
 use common::{ALPN, Net};
-use quic_harness::certs::Identity;
-use quic_proto::{Config, Dir, Event};
+use quicst_harness::certs::Identity;
+use quicst_proto::{Config, Dir, Event};
 use rind_rustls::default_provider;
 use rustls::RootCertStore;
 use std::sync::Arc;
@@ -115,7 +115,7 @@ fn a_server_without_the_hybrid_group_falls_back_to_a_classical_one() {
 
 /// What the hybrid group costs: CPU for a full handshake (both ends, in process) and bytes on
 /// the wire, against classical X25519.
-/// `cargo test -p quic-proto --features post-quantum --release --test post_quantum -- --ignored --nocapture`
+/// `cargo test -p quicst-proto --features post-quantum --release --test post_quantum -- --ignored --nocapture`
 #[test]
 #[ignore]
 fn handshake_cost() {

@@ -1,16 +1,21 @@
 [package]
-name = "quic-driver"
+name = "quicst-driver"
 version = "0.3.0"
-description = "Blocking UDP driver for the sans-I/O quic-proto engine: batching (GSO/GRO), pacing wakeups and timers"
+description = "Blocking UDP driver for the sans-I/O quicst-proto engine: batching (GSO/GRO), pacing wakeups and timers"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-publish = false
+repository.workspace = true
+readme = "README.md"
+keywords = ["quic", "udp", "network", "moq"]
+categories = ["network-programming"]
+# Tests use the unpublished harness, so they are left out of the package.
+exclude = ["tests/"]
 
 [dependencies]
-quic-proto = { path = "../quic-proto" }
-quic-udp = { path = "../quic-udp" }
+quicst-proto = { workspace = true }
+quicst-udp = { workspace = true }
 
 [dev-dependencies]
-quic-harness = { path = "../quic-harness" }
+quicst-harness = { workspace = true }
 rustls = { version = "0.23.47", default-features = false, features = ["std"] }

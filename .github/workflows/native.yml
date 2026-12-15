@@ -77,7 +77,7 @@ jobs:
         run: |
           FEATURES=""
           if [ "${{ matrix.variant }}" = pq ]; then FEATURES="--features post-quantum"; fi
-          cargo build --release --locked -p quic-capi -p quic-jni $FEATURES
+          cargo build --release --locked -p quicst-clib -p quicst-jni $FEATURES
       - name: C API test (Linux)
         # Runs the C echo test against the same variant, and checks which TLS provider it reports.
         if: startsWith(matrix.platform, 'linux')

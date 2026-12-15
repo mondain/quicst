@@ -1,7 +1,7 @@
 //! Connection IDs, path validation and migration.
 
-use quic_harness::certs::Identity;
-use quic_proto::{Config, Dir, Endpoint, Event, Handle, Instant};
+use quicst_harness::certs::Identity;
+use quicst_proto::{Config, Dir, Endpoint, Event, Handle, Instant};
 use rustls::RootCertStore;
 use rustls::pki_types::ServerName;
 use std::net::SocketAddr;
@@ -12,7 +12,7 @@ fn tls() -> (Arc<rustls::ClientConfig>, Arc<rustls::ServerConfig>) {
     let id = Identity::self_signed(&["localhost"]).unwrap();
     let mut roots = RootCertStore::empty();
     roots.add(id.cert.clone()).unwrap();
-    let p = quic_proto::default_provider();
+    let p = quicst_proto::default_provider();
     let mut s = rustls::ServerConfig::builder_with_provider(p.clone())
         .with_protocol_versions(&[&rustls::version::TLS13])
         .unwrap()
@@ -356,9 +356,10 @@ fn a_new_address_resets_rtt_and_window_but_a_new_port_does_not() {
 }
 
 fn preferred_cfg() -> Config {
-    Config {
-        preferred_address: Some(addr(4434)),
-        ..Config::default()
+    {
+        let mut c = Config::default();
+        c.preferred_address = Some(addr(4434));
+        c
     }
 }
 
@@ -377,9 +378,10 @@ fn a_client_moves_to_the_preferred_address_after_the_handshake() {
 
 #[test]
 fn a_client_can_decline_the_preferred_address() {
-    let ccfg = Config {
-        use_preferred_address: false,
-        ..Config::default()
+    let ccfg = {
+        let mut c = Config::default();
+        c.use_preferred_address = false;
+        c
     };
     let mut r = Rig::with(preferred_cfg(), ccfg);
     assert!(r.echo());

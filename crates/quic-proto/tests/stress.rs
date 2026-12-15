@@ -1,6 +1,6 @@
 mod common;
 use common::Net;
-use quic_proto::{Config, Dir, Event};
+use quicst_proto::{Config, Dir, Event};
 use std::time::Duration;
 
 fn connected(net: &Net) -> bool {
@@ -90,10 +90,11 @@ fn bidirectional_exchange_on_a_clean_network() {
 
 #[test]
 fn small_flow_control_windows_still_move_everything() {
-    let small = Config {
-        initial_max_stream_data: 16 * 1024,
-        initial_max_data: 64 * 1024,
-        ..Config::default()
+    let small = {
+        let mut c = Config::default();
+        c.initial_max_stream_data = 16 * 1024;
+        c.initial_max_data = 64 * 1024;
+        c
     };
     let mut net = Net::with_config(small.clone(), small);
     exchange(&mut net, 500_000, 500_000, Duration::from_secs(60));
@@ -134,9 +135,10 @@ fn heavy_loss_thirty_percent_still_completes() {
 
 #[test]
 fn more_streams_than_the_initial_limit_need_credit_updates() {
-    let cfg = Config {
-        initial_max_streams_bidi: 8,
-        ..Config::default()
+    let cfg = {
+        let mut c = Config::default();
+        c.initial_max_streams_bidi = 8;
+        c
     };
     let mut net = Net::with_config(Config::default(), cfg);
     assert!(net.run_until(Duration::from_secs(5), |n| connected(n)));
@@ -193,9 +195,10 @@ fn more_streams_than_the_initial_limit_need_credit_updates() {
 
 #[test]
 fn an_idle_connection_times_out_on_both_sides() {
-    let cfg = Config {
-        max_idle_timeout: Duration::from_millis(500),
-        ..Config::default()
+    let cfg = {
+        let mut c = Config::default();
+        c.max_idle_timeout = Duration::from_millis(500);
+        c
     };
     let mut net = Net::with_config(cfg.clone(), cfg);
     assert!(net.run_until(Duration::from_secs(5), |n| connected(n)));
@@ -205,26 +208,27 @@ fn an_idle_connection_times_out_on_both_sides() {
     );
 }
 
-fn with_cc(cc: quic_proto::CongestionControl) -> Net {
-    let cfg = Config {
-        congestion_control: cc,
-        ..Config::default()
+fn with_cc(cc: quicst_proto::CongestionControl) -> Net {
+    let cfg = {
+        let mut c = Config::default();
+        c.congestion_control = cc;
+        c
     };
     Net::with_config(cfg.clone(), cfg)
 }
 
-fn clean(cc: quic_proto::CongestionControl) {
+fn clean(cc: quicst_proto::CongestionControl) {
     let mut net = with_cc(cc);
     exchange(&mut net, 700_000, 900_000, Duration::from_secs(60));
 }
 
-fn periodic(cc: quic_proto::CongestionControl) {
+fn periodic(cc: quicst_proto::CongestionControl) {
     let mut net = with_cc(cc);
     net.loss = Box::new(|_, i| i % 7 == 3);
     exchange(&mut net, 400_000, 400_000, Duration::from_secs(200));
 }
 
-fn random(cc: quic_proto::CongestionControl, seed: u64) {
+fn random(cc: quicst_proto::CongestionControl, seed: u64) {
     let mut net = with_cc(cc);
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15 ^ seed.wrapping_mul(0x1234_5678_9abc_def1));
     net.loss = Box::new(move |_, _| rng.next() % 100 < 10);
@@ -235,7 +239,7 @@ macro_rules! cc_tests {
     ($($name:ident: $cc:ident,)*) => {$(
         mod $name {
             use super::*;
-            use quic_proto::CongestionControl::$cc;
+            use quicst_proto::CongestionControl::$cc;
             #[test] fn clean_network() { clean($cc); }
             #[test] fn periodic_loss() { periodic($cc); }
             #[test] fn random_loss_seed1() { random($cc, 1); }

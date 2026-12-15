@@ -2,8 +2,8 @@
 //! Raw datagrams into a server endpoint: header parsing, routing, stateless responses, and the
 //! Initial authentication check.
 use libfuzzer_sys::fuzz_target;
-use quic_harness::certs::Identity;
-use quic_proto::{Config, Endpoint, Instant};
+use quicst_harness::certs::Identity;
+use quicst_proto::{Config, Endpoint, Instant};
 use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
 
@@ -12,7 +12,7 @@ fn tls() -> Arc<rustls::ServerConfig> {
     static T: OnceLock<Arc<rustls::ServerConfig>> = OnceLock::new();
     T.get_or_init(|| {
         let id = Identity::self_signed(&["localhost"]).unwrap();
-        let p = quic_proto::default_provider();
+        let p = quicst_proto::default_provider();
         let mut s = rustls::ServerConfig::builder_with_provider(p)
             .with_protocol_versions(&[&rustls::version::TLS13])
             .unwrap()

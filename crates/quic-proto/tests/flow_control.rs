@@ -2,14 +2,15 @@
 //! reader has made room, without the writer touching the stream again.
 mod common;
 use common::Net;
-use quic_proto::{Config, Dir, Event};
+use quicst_proto::{Config, Dir, Event};
 use std::time::Duration;
 
 #[test]
 fn streams_blocked_on_the_connection_window_resume_on_max_data() {
-    let scfg = Config {
-        initial_max_data: 600,
-        ..Config::default()
+    let scfg = {
+        let mut c = Config::default();
+        c.initial_max_data = 600;
+        c
     };
     let mut net = Net::with_config(Config::default(), scfg);
     assert!(net.run_until(Duration::from_secs(5), |n| {

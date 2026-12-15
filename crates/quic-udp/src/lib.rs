@@ -8,6 +8,7 @@
 //! This is the only crate in the workspace that contains `unsafe`; it is confined to the
 //! `sys` module's `libc` calls, each with the invariant it relies on.
 
+#![warn(missing_docs)]
 use std::io;
 use std::net::SocketAddr;
 
@@ -29,9 +30,13 @@ pub const MAX_BATCH_BYTES: usize = 65_000;
 /// One receive: `len` bytes from `from`. If `segment` is non-zero the bytes are several
 /// datagrams of `segment` bytes each, except that the last may be shorter.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct Received {
+    /// Bytes received.
     pub len: usize,
+    /// The sender.
     pub from: SocketAddr,
+    /// Size of each datagram inside the bytes, or 0 if they are one datagram.
     pub segment: usize,
     /// ECN codepoint of the datagram(s): the low two bits of the TOS or traffic class byte.
     /// Zero where the platform does not report it. GRO only merges datagrams with equal TOS, so
@@ -58,9 +63,13 @@ impl Received {
 /// bytes each if `segment` is non-zero (the last may be shorter), marked with ECN codepoint `ecn`.
 #[derive(Debug, Clone, Copy)]
 pub struct Outgoing<'a> {
+    /// Where to send.
     pub to: SocketAddr,
+    /// The bytes of one datagram, or of several back to back.
     pub buf: &'a [u8],
+    /// Size of each datagram inside `buf`, or 0 to send it as one.
     pub segment: usize,
+    /// ECN codepoint for the datagrams; 0 marks nothing.
     pub ecn: u8,
 }
 
@@ -150,6 +159,7 @@ impl UdpSocket {
         self.inner.attach_cid_steering()
     }
 
+    /// The address the socket is bound to.
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
         self.inner.local_addr()
     }
@@ -485,7 +495,7 @@ mod fanout_bench {
     use super::*;
     use std::time::Instant;
 
-    /// `cargo test -p quic-udp --release fanout -- --ignored --nocapture`
+    /// `cargo test -p quicst-udp --release fanout -- --ignored --nocapture`
     /// One socket sends to many peers: per-message `send` against `send_many`, for GSO bursts
     /// of several sizes (1 = a plain datagram per peer, as in a relay fanning out small objects).
     #[test]
@@ -600,7 +610,7 @@ mod recv_many_tests {
         assert!(rx.recv_many(&mut buf[..100], 65536, &mut out).is_err());
     }
 
-    /// `cargo test -p quic-udp --release recv_fanin -- --ignored --nocapture`
+    /// `cargo test -p quicst-udp --release recv_fanin -- --ignored --nocapture`
     /// 64 senders, one datagram each per round, one receiver: `recv` per datagram against
     /// `recv_many`, ns per datagram (sender cost included; it is the same in both).
     #[test]

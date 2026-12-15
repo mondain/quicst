@@ -1,6 +1,6 @@
 //! QUIC variable length integers over `Vec` and slices.
 
-use quic_wire::VarInt;
+use quicst_wire::VarInt;
 
 /// Append `v`, which must be below 2^62.
 pub(crate) fn put_varint(out: &mut Vec<u8>, v: u64) {

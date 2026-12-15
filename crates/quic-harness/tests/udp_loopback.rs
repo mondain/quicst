@@ -9,8 +9,8 @@ use bytes::{Buf, Bytes};
 use kuic::send::Options;
 use kuic::stream::Dir;
 use kuic::{client, server};
-use quic_harness::certs::Identity;
-use quic_harness::{Node, SERVER_NAME, UdpEndpoint};
+use quicst_harness::certs::Identity;
+use quicst_harness::{Node, SERVER_NAME, UdpEndpoint};
 
 #[test]
 fn handshake_and_stream_over_udp_loopback() {

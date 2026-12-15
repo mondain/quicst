@@ -1,10 +1,10 @@
 //! A receiver with a long queue on its socket acknowledges while it drains it, not only once it is
 //! empty: a sender limited by its window would otherwise sit idle for the whole drain.
 
-use quic_driver::Driver;
-use quic_harness::certs::Identity;
-use quic_proto::default_provider;
-use quic_proto::{Config, Dir, Endpoint, Handle};
+use quicst_driver::Driver;
+use quicst_harness::certs::Identity;
+use quicst_proto::default_provider;
+use quicst_proto::{Config, Dir, Endpoint, Handle};
 use rustls::RootCertStore;
 use rustls::pki_types::ServerName;
 use std::sync::Arc;

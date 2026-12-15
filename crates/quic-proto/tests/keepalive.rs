@@ -2,7 +2,7 @@
 
 mod common;
 use common::Net;
-use quic_proto::{Config, Event};
+use quicst_proto::{Config, Event};
 use std::time::Duration;
 
 fn connected(n: &Net) -> bool {
@@ -19,13 +19,15 @@ fn closed(n: &Net) -> bool {
 }
 
 fn idle_for(keep: Duration, wait: Duration) -> bool {
-    let cfg = Config {
-        max_idle_timeout: Duration::from_secs(6),
-        ..Config::default()
+    let cfg = {
+        let mut c = Config::default();
+        c.max_idle_timeout = Duration::from_secs(6);
+        c
     };
-    let ccfg = Config {
-        keep_alive_interval: keep,
-        ..cfg.clone()
+    let ccfg = {
+        let mut c = cfg.clone();
+        c.keep_alive_interval = keep;
+        c
     };
     let mut net = Net::with_config(ccfg, cfg);
     assert!(net.run_until(Duration::from_secs(5), |n| connected(n)));

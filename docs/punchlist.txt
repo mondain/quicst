@@ -102,33 +102,21 @@ F. Later
  Out of scope for now: WebTransport/HTTP3, qlog
 
 H. Publishing to crates.io (surveyed 2026-12-14 at v0.3.0; nothing is published yet)
- A dry run in a scratch copy (renames plus version pins only) packaged and verified all eight library
- crates: wire, crypto, recovery, udp, proto, driver, wt and the C API.
+ tools/package-check.sh packages and builds the nine library crates: quicst, wire, crypto,
+ recovery, udp, proto, driver, wt and the C API.
 
- Decide first
- [ ] H1 Which crates to publish, and what the crate "quicst" is (free on crates.io): the engine, a facade
-        over it for Rust users, or the C API. quic-jni, quic-harness and quic-perf stay unpublished.
- [ ] H2 Names: quic-proto (quinn's) and quic-udp are taken; quicst and quicst-* are all free. Rename the
-        packages, and the library names and imports with them.
-
- Required to publish
- [ ] H3 A version on every path dependency (in [workspace.dependencies]); remove publish = false from the
-        published crates only.
- [ ] H4 NOTICE inside the wt package: it contains ported MIT code whose notice must travel with it. LICENSE
-        in every package. Today no package contains either.
-
- Wanted before a first release
- [ ] H5 Metadata: repository (cargo warns today), readme, keywords, categories; a README per crate that
-        repeats the rind warning (unaudited, below 1.0, not FIPS).
- [ ] H6 API docs: undocumented public items in wt (73), C API (33), udp (8), proto (1).
- [ ] H7 Public API review: the types of proto, wt, driver and udp have no #[non_exhaustive], so adding a field
-        or variant breaks callers; rustls 0.23 types are part of the API.
- [x] H8 Private vulnerability reporting on GitHub, which SECURITY.md points to (enabled 2026-12-14).
- [ ] H9 Tests in a published package do not build (they use the unpublished quic-harness). Accept, or move
-        the certificate helper somewhere they can reach.
- [ ] H10 Release process: RELEASING.txt (publish order, what the gate checks), a CI dry run of cargo package,
-        cargo-semver-checks and cargo-audit (neither is installed or in CI), a crates.io token or trusted
-        publishing. A published version cannot be removed, only yanked.
+ Done
+[x] H1 The crate "quicst" is the Rust library: it re-exports the engine, the driver (default feature) and WebTransport (feature wt). The C library moved to the unpublished quicst-clib, because cargo names libquicst after a target called quicst and two packages cannot both have one; quicst-capi holds the code.
+[x] H2 Names: every package is quicst-*, with the imports (quicst_proto and friends). Directories under crates/ keep quic-.
+[x] H3 Published crates depend on each other by version, from [workspace.dependencies].
+[x] H4 LICENSE in every published package, NOTICE in quicst-wt.
+[x] H5 repository, readme, keywords and categories; a README per crate with the rind warning where it applies.
+[x] H6 Every public item is documented; missing_docs is on in the eight library crates.
+[x] H7 Events, errors, configuration and statistics types are #[non_exhaustive]; quicst-proto re-exports rustls. Config is now built by assigning fields on Config::default().
+[x] H8 Private vulnerability reporting on GitHub, which SECURITY.md points to (enabled 2026-12-14).
+[x] H9 The packages leave out tests/ (they use the unpublished harness); tests run from the repository.
+[x] H10 RELEASING.txt section 9 (order, token, what cannot be undone); tools/package-check.sh in CI and in the release gate; cargo audit in CI and in the gate.
+[ ] H11 First publish (9 crates): needs a crates.io token and approval. Then set up trusted publishing, and run cargo semver-checks from the second release on.
  The renames change crate names and imports, so this is a MINOR release (0.4.0). The C library, header
  and libquicst_jni are unaffected.
 

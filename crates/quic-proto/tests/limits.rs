@@ -2,7 +2,7 @@
 
 mod common;
 use common::Net;
-use quic_proto::{Config, Event};
+use quicst_proto::{Config, Event};
 use std::time::Duration;
 
 #[test]
@@ -29,10 +29,11 @@ fn a_handshake_that_never_completes_is_closed_after_the_handshake_timeout() {
 #[test]
 fn the_receive_datagram_queue_is_bounded() {
     // The virtual clock jumps to the next timer when traffic stops; keep idle out of the way.
-    let cfg = || Config {
-        max_idle_timeout: Duration::from_secs(3600),
-        keep_alive_interval: Duration::from_secs(1),
-        ..Config::default()
+    let cfg = || {
+        let mut c = Config::default();
+        c.max_idle_timeout = Duration::from_secs(3600);
+        c.keep_alive_interval = Duration::from_secs(1);
+        c
     };
     let mut net = Net::with_config(cfg(), cfg());
     assert!(net.run_until(Duration::from_secs(5), |n| {

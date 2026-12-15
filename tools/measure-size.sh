@@ -8,7 +8,7 @@
 set -eu
 PQ=${1:?picoquicdemo}; MQ=${2:?secnetperf}; MQLIB=${3:?msquic lib dir}
 ROOT=$(cd "$(dirname "$0")/.." && pwd); cd "$ROOT"
-cargo build --release -p quic-perf --examples 2>&1 | tail -1
+cargo build --release -p quicst-perf --examples 2>&1 | tail -1
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 sz() { cp "$1" "$T/x"; strip "$T/x" 2>/dev/null || true; stat -c %s "$T/x"; }
 own=$(sz target/release/examples/size_own_server); kuic=$(sz target/release/examples/size_kuic_server)

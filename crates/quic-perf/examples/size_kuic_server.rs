@@ -1,8 +1,8 @@
 //! Minimal perf server on kuic, for binary-size comparison (see tools/measure-size.sh).
-use quic_harness::certs::Identity;
-use quic_harness::tls;
-use quic_harness::{BatchedUdpEndpoint, Node};
-use quic_perf::{ALPN, Server};
+use quicst_harness::certs::Identity;
+use quicst_harness::tls;
+use quicst_harness::{BatchedUdpEndpoint, Node};
+use quicst_perf::{ALPN, Server};
 
 fn main() {
     let identity = Identity::self_signed(&["localhost"]).unwrap();
