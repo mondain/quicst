@@ -8,7 +8,10 @@
 #   tools/measure-idle.sh <conns> <streams-per-conn> <picoquicdemo> <picoquic-cert-dir> <secnetperf> <msquic-lib-dir>
 #
 # Environment: BIN (another quic-perf binary), ONLY (space separated subset of: own kuic picoquic
-# msquic; the peer arguments of a skipped stack may be any placeholder).
+# msquic imquic; the peer arguments of a skipped stack may be any placeholder), IMQUIC (a built imquic
+# checkout, default ../imquic: its echo server accepts the perf ALPN over raw QUIC and keeps the
+# connections and streams the client opens, so it can hold the same idle load; it cannot answer
+# perf requests, so this is the only measure here that includes it besides tools/echo-bench.sh).
 # Needs: cargo build -p quicst-perf --release. Numbers include allocator slack and per-thread
 # pools; read them as a comparison under one method, not as the exact size of a connection.
 set -u
@@ -30,7 +33,7 @@ waitfor() { # pattern, client pid
 
 measure() { # label, port, server command...
   local label=$1 port=$2; shift 2
-  case " ${ONLY:-own kuic picoquic msquic} " in *" $label "*) ;; *) return 0;; esac
+  case " ${ONLY:-own kuic picoquic msquic imquic} " in *" $label "*) ;; *) return 0;; esac
   ( cd "$WORK" && exec "$@" ) >"$WORK/srv.log" 2>&1 & PID=$!
   sleep 2
   local base; base=$(rss $PID)
@@ -60,3 +63,8 @@ measure own      $((B+1)) "$BIN" server --engine own  --bind 127.0.0.1:$((B+1))
 measure kuic     $((B+2)) "$BIN" server --engine kuic --bind 127.0.0.1:$((B+2))
 measure picoquic $((B+3)) "$PQ" -c "$PQCERT/cert.pem" -k "$PQCERT/key.pem" -p $((B+3)) -a perf -D -x $((N+100))
 measure msquic   $((B+4)) "$MQ" -port:$((B+4)) -bind:127.0.0.1:$((B+4))
+IMQ=${IMQUIC:-$ROOT/../imquic}
+if [ -x "$IMQ/examples/.libs/imquic-echo-server" ]; then
+  measure imquic $((B+5)) env LD_LIBRARY_PATH="$IMQ/src/.libs" "$IMQ/examples/.libs/imquic-echo-server" -b 127.0.0.1 -p $((B+5)) \
+    -c "$PQCERT/cert.pem" -k "$PQCERT/key.pem" -q -a perf -d 0
+fi
