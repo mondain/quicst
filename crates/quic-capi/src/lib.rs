@@ -6,6 +6,7 @@
 //!
 //! Every function catches panics and reports them as `QS_ERR_INTERNAL`; none unwinds into C.
 //! Connections are named by non-zero 64-bit ids, never by pointers.
+#![warn(missing_docs)]
 #![allow(clippy::missing_safety_doc)]
 
 use quicst_driver::Driver;
@@ -25,10 +26,15 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::{Duration, Instant as Wall};
 
+/// Success.
 pub const QS_OK: c_int = 0;
+/// An argument is null, out of range or malformed.
 pub const QS_ERR_ARG: c_int = -1;
+/// No such connection or stream.
 pub const QS_ERR_NOT_FOUND: c_int = -2;
+/// The call is not allowed in this state.
 pub const QS_ERR_STATE: c_int = -3;
+/// A socket error.
 pub const QS_ERR_IO: c_int = -4;
 /// Nothing to do right now (a full send buffer, or nothing to receive).
 pub const QS_ERR_AGAIN: c_int = -5;
@@ -36,11 +42,14 @@ pub const QS_ERR_AGAIN: c_int = -5;
 pub const QS_ERR_STREAM_CLOSED: c_int = -6;
 /// The peer reset the stream.
 pub const QS_ERR_RESET: c_int = -7;
+/// A TLS or certificate error.
 pub const QS_ERR_TLS: c_int = -8;
+/// A bug in the library; the call had no effect.
 pub const QS_ERR_INTERNAL: c_int = -9;
 /// The output buffer was too small.
 pub const QS_ERR_TOO_SMALL: c_int = -10;
 
+/// No event.
 pub const QS_EV_NONE: u32 = 0;
 /// Server: a new connection arrived (its handshake may still be running).
 pub const QS_EV_ACCEPTED: u32 = 1;
@@ -62,12 +71,14 @@ pub const QS_EV_CLOSED: u32 = 8;
 pub const QS_EV_STREAM_COMMITTED: u32 = 9;
 /// `stream` is finished in both directions and forgotten.
 pub const QS_EV_STREAM_CLOSED: u32 = 10;
+/// The send queue of `stream` emptied (only with `report_drained`).
 pub const QS_EV_STREAM_DRAINED: u32 = 11;
 /// Server: a WebTransport session request awaits `qs_wt_accept` or `qs_wt_reject`.
 pub const QS_EV_WT_REQUEST: u32 = 12;
 
 /// What `qs_wt_get` reads.
 pub const QS_WT_PATH: c_int = 1;
+/// The `:authority` of the request.
 pub const QS_WT_AUTHORITY: c_int = 2;
 /// The `Origin` header; empty if the client sent none.
 pub const QS_WT_ORIGIN: c_int = 3;
@@ -92,6 +103,7 @@ pub const QS_FLAG_REMOTE: u32 = 2;
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct QsConfig {
+    /// Size of the struct the caller was built with; set by `qs_config_default`.
     pub struct_size: usize,
     /// Application protocols, comma separated, e.g. "moq-00". Required.
     pub alpn: *const c_char,
@@ -110,8 +122,11 @@ pub struct QsConfig {
     pub idle_timeout_ms: u32,
     /// 0 keeps the defaults.
     pub max_streams_bidi: u64,
+    /// Unidirectional streams the peer may open.
     pub max_streams_uni: u64,
+    /// Connection flow control window we offer.
     pub initial_max_data: u64,
+    /// Stream flow control window we offer.
     pub initial_max_stream_data: u64,
     /// Largest DATAGRAM frame we accept; 0 turns datagrams off.
     pub max_datagram_size: u32,
@@ -143,29 +158,45 @@ pub struct QsConfig {
     pub enable_webtransport: c_int,
 }
 
+/// One event from `qs_next_event`.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct QsEvent {
+    /// A `QS_EV_*` value.
     pub kind: u32,
+    /// `QS_FLAG_*` bits of a closed event.
     pub flags: u32,
+    /// The connection.
     pub conn: u64,
+    /// The stream, for stream events.
     pub stream: u64,
+    /// The error code, for reset, stop and closed events.
     pub code: u64,
 }
 
+/// Statistics of one connection (`qs_conn_stats` in C).
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct QsConnInfo {
+    /// Size of the struct the caller was built with; 0 asks for everything.
     pub struct_size: usize,
+    /// Non-zero once the handshake is complete.
     pub established: c_int,
+    /// Smoothed round-trip time, microseconds.
     pub rtt_us: u64,
+    /// Congestion window, bytes.
     pub congestion_window: u64,
+    /// Largest UDP payload sent on this path, bytes.
     pub max_datagram_size: u64,
+    /// Packets sent.
     pub packets_sent: u64,
+    /// Packets declared lost.
     pub packets_lost: u64,
+    /// Key updates completed.
     pub key_updates: u64,
     /// Largest datagram payload `qs_datagram_send` takes now; 0 if the peer takes none.
     pub max_datagram_payload: u64,
+    /// Bytes sent and not yet acknowledged or lost.
     pub bytes_in_flight: u64,
     /// Bytes per second; 0 until there is an RTT sample.
     pub pacing_rate: u64,
@@ -762,6 +793,10 @@ pub unsafe extern "C" fn qs_endpoint_new(
     })
 }
 
+/// Free an endpoint and close its socket.
+///
+/// # Safety
+/// `e` must be null or a pointer from `qs_endpoint_new` that was not freed before.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn qs_endpoint_free(e: *mut QsEndpoint) {
     if !e.is_null() {
@@ -1224,6 +1259,10 @@ pub unsafe extern "C" fn qs_conn_alpn(
     })
 }
 
+/// Fill `out` with the statistics of a connection, up to its `struct_size`.
+///
+/// # Safety
+/// `e` must be a live endpoint and `out` null or writable for its `struct_size` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn qs_conn_get_stats(
     e: *mut QsEndpoint,
@@ -1884,6 +1923,10 @@ pub unsafe extern "C" fn qs_waker_wake(w: *const QsWaker) {
     })
 }
 
+/// Free a waker.
+///
+/// # Safety
+/// `w` must be null or a pointer from `qs_waker_new` that was not freed before.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn qs_waker_free(w: *mut QsWaker) {
     guard!((), {

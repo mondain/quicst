@@ -11,20 +11,29 @@ const D02_HEADER: &str = "sec-webtransport-http3-draft";
 /// More protocols than any client offers.
 const MAX_PROTOCOLS: usize = 64;
 
+/// An extended CONNECT request asking for a WebTransport session.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Request {
+    /// The `:protocol` pseudo-header.
     pub protocol: String,
+    /// The `:scheme` pseudo-header.
     pub scheme: String,
+    /// The `:authority` pseudo-header: host and port.
     pub authority: String,
+    /// The `:path` pseudo-header.
     pub path: String,
+    /// The `Origin` header, which browsers send.
     pub origin: Option<String>,
     /// What the client offers, in its order of preference.
     pub protocols: Vec<String>,
 }
 
+/// The response to a WebTransport request.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Response {
+    /// The HTTP status; 2xx accepts the session.
     pub status: u16,
+    /// The application protocol the server chose.
     pub protocol: Option<String>,
     /// Name draft-02, which Chrome's client looks for.
     pub d02: bool,

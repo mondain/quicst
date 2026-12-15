@@ -9,7 +9,7 @@
 //! The media and datagram extensions picoquic adds (header high word 0xFFFFFFFD/E) are not
 //! implemented; a server resets a stream that asks for them.
 //!
-//! [`Server`] and [`Client`] are state machines over a [`Node`]: call `step` after every
+//! [`Server`] and [`Client`] are state machines over a [`Node`](quicst_harness::Node): call `step` after every
 //! `Node::drive`/`handle_datagram` round. They do no I/O and read no sockets.
 
 mod client;

@@ -9,6 +9,7 @@
 //! lost and creeps back up while sending is loss free (measured against a picoquic client:
 //! 3.5 Gbit/s at a fixed 64, 4.9 at 8).
 
+#![warn(missing_docs)]
 use quicst_proto::{Endpoint, Instant};
 use quicst_udp::{MAX_BATCH_BYTES, MAX_GSO_SEGMENTS, Outgoing, UdpSocket};
 use std::io;

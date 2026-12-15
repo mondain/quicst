@@ -10,10 +10,19 @@ const MAX_REASON: usize = 1024;
 /// Largest capsule we buffer.
 const MAX_CAPSULE: u64 = 16 * 1024;
 
+/// A capsule read from, or written to, the CONNECT stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Capsule {
-    Close { code: u32, reason: String },
+    /// The session is closed.
+    Close {
+        /// The application close code.
+        code: u32,
+        /// The reason, for logs.
+        reason: String,
+    },
+    /// The sender is about to close the session.
     Drain,
+    /// A capsule type we do not know; it is ignored.
     Unknown,
 }
 

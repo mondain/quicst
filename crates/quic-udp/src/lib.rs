@@ -8,6 +8,7 @@
 //! This is the only crate in the workspace that contains `unsafe`; it is confined to the
 //! `sys` module's `libc` calls, each with the invariant it relies on.
 
+#![warn(missing_docs)]
 use std::io;
 use std::net::SocketAddr;
 
@@ -30,8 +31,11 @@ pub const MAX_BATCH_BYTES: usize = 65_000;
 /// datagrams of `segment` bytes each, except that the last may be shorter.
 #[derive(Debug, Clone, Copy)]
 pub struct Received {
+    /// Bytes received.
     pub len: usize,
+    /// The sender.
     pub from: SocketAddr,
+    /// Size of each datagram inside the bytes, or 0 if they are one datagram.
     pub segment: usize,
     /// ECN codepoint of the datagram(s): the low two bits of the TOS or traffic class byte.
     /// Zero where the platform does not report it. GRO only merges datagrams with equal TOS, so
@@ -58,9 +62,13 @@ impl Received {
 /// bytes each if `segment` is non-zero (the last may be shorter), marked with ECN codepoint `ecn`.
 #[derive(Debug, Clone, Copy)]
 pub struct Outgoing<'a> {
+    /// Where to send.
     pub to: SocketAddr,
+    /// The bytes of one datagram, or of several back to back.
     pub buf: &'a [u8],
+    /// Size of each datagram inside `buf`, or 0 to send it as one.
     pub segment: usize,
+    /// ECN codepoint for the datagrams; 0 marks nothing.
     pub ecn: u8,
 }
 
@@ -150,6 +158,7 @@ impl UdpSocket {
         self.inner.attach_cid_steering()
     }
 
+    /// The address the socket is bound to.
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
         self.inner.local_addr()
     }

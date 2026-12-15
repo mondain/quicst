@@ -17,10 +17,15 @@ const MAX_SETTINGS: usize = 64;
 /// What one side's SETTINGS frame says.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Settings {
+    /// Extended CONNECT is allowed.
     pub connect_protocol: bool,
+    /// HTTP datagrams are supported.
     pub h3_datagram: bool,
+    /// WebTransport draft-02 is offered.
     pub wt_d02: bool,
+    /// WebTransport draft-16 is offered.
     pub wt_d16: bool,
+    /// WebTransport draft-17 is offered.
     pub wt_d17: bool,
 }
 

@@ -5,6 +5,7 @@
 //! [`Connection::poll_timeout`] and [`Connection::handle_timeout`]. It never reads a clock,
 //! opens a socket or spawns a task.
 
+#![warn(missing_docs)]
 #![forbid(unsafe_code)]
 
 mod connection;

@@ -55,6 +55,9 @@ const MAX_STATELESS_QUEUE: usize = 32;
 /// Datagrams one connection may send in a row before the next connection gets a turn.
 const BURST: u32 = 64;
 
+/// Accepts and dials connections on one local address: it routes incoming datagrams to their
+/// connection, answers Retry, Version Negotiation and Stateless Reset, and hands out what each
+/// connection wants to send. Like the connections, it does no I/O and reads no clock.
 pub struct Endpoint {
     cfg: Config,
     server_tls: Option<Arc<rustls::ServerConfig>>,
