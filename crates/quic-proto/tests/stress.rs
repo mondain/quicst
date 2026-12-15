@@ -90,10 +90,11 @@ fn bidirectional_exchange_on_a_clean_network() {
 
 #[test]
 fn small_flow_control_windows_still_move_everything() {
-    let small = Config {
-        initial_max_stream_data: 16 * 1024,
-        initial_max_data: 64 * 1024,
-        ..Config::default()
+    let small = {
+        let mut c = Config::default();
+        c.initial_max_stream_data = 16 * 1024;
+        c.initial_max_data = 64 * 1024;
+        c
     };
     let mut net = Net::with_config(small.clone(), small);
     exchange(&mut net, 500_000, 500_000, Duration::from_secs(60));
@@ -134,9 +135,10 @@ fn heavy_loss_thirty_percent_still_completes() {
 
 #[test]
 fn more_streams_than_the_initial_limit_need_credit_updates() {
-    let cfg = Config {
-        initial_max_streams_bidi: 8,
-        ..Config::default()
+    let cfg = {
+        let mut c = Config::default();
+        c.initial_max_streams_bidi = 8;
+        c
     };
     let mut net = Net::with_config(Config::default(), cfg);
     assert!(net.run_until(Duration::from_secs(5), |n| connected(n)));
@@ -193,9 +195,10 @@ fn more_streams_than_the_initial_limit_need_credit_updates() {
 
 #[test]
 fn an_idle_connection_times_out_on_both_sides() {
-    let cfg = Config {
-        max_idle_timeout: Duration::from_millis(500),
-        ..Config::default()
+    let cfg = {
+        let mut c = Config::default();
+        c.max_idle_timeout = Duration::from_millis(500);
+        c
     };
     let mut net = Net::with_config(cfg.clone(), cfg);
     assert!(net.run_until(Duration::from_secs(5), |n| connected(n)));
@@ -206,9 +209,10 @@ fn an_idle_connection_times_out_on_both_sides() {
 }
 
 fn with_cc(cc: quicst_proto::CongestionControl) -> Net {
-    let cfg = Config {
-        congestion_control: cc,
-        ..Config::default()
+    let cfg = {
+        let mut c = Config::default();
+        c.congestion_control = cc;
+        c
     };
     Net::with_config(cfg.clone(), cfg)
 }

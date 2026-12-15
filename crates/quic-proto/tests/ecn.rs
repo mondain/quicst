@@ -106,9 +106,10 @@ fn ce_marks_are_reported_and_slow_the_sender_without_loss() {
 
 #[test]
 fn ecn_off_in_the_config_never_marks() {
-    let cfg = quicst_proto::Config {
-        ecn: false,
-        ..quicst_proto::Config::default()
+    let cfg = {
+        let mut c = quicst_proto::Config::default();
+        c.ecn = false;
+        c
     };
     let mut net = Net::with_config(cfg.clone(), cfg);
     let seen = std::rc::Rc::new(std::cell::Cell::new(0u32));

@@ -16,6 +16,7 @@ const MAX_SETTINGS: usize = 64;
 
 /// What one side's SETTINGS frame says.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Settings {
     /// Extended CONNECT is allowed.
     pub connect_protocol: bool,

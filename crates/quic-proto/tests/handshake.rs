@@ -230,13 +230,15 @@ fn key_updates_survive_packet_loss() {
 }
 
 fn mtu_after_transfer(link_limit: Option<usize>, ceiling: usize) -> (usize, usize) {
-    let ccfg = Config {
-        max_mtu: ceiling,
-        ..Config::default()
+    let ccfg = {
+        let mut c = Config::default();
+        c.max_mtu = ceiling;
+        c
     };
-    let scfg = Config {
-        max_mtu: ceiling,
-        ..Config::default()
+    let scfg = {
+        let mut c = Config::default();
+        c.max_mtu = ceiling;
+        c
     };
     let mut net = Net::with_config(ccfg, scfg);
     if let Some(limit) = link_limit {
@@ -305,9 +307,10 @@ fn probing_can_be_disabled() {
 /// Repeated probe timeouts must drop the size back so the transfer still completes.
 #[test]
 fn a_path_that_shrinks_after_probing_is_recovered_by_falling_back() {
-    let cfg = Config {
-        max_mtu: 1452,
-        ..Config::default()
+    let cfg = {
+        let mut c = Config::default();
+        c.max_mtu = 1452;
+        c
     };
     let mut net = Net::with_config(cfg.clone(), cfg);
     assert!(net.run_until(Duration::from_secs(5), |n| connected(n)));

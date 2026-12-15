@@ -37,6 +37,7 @@ const MAX_DATAGRAM_BYTES: usize = 1 << 20;
 
 /// What a client asks for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ConnectRequest {
     /// Host and port of the server.
     pub authority: String,
@@ -50,6 +51,7 @@ pub struct ConnectRequest {
 
 /// Things the application should react to.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum WtEvent {
     /// Server: a session request waits for [`Session::accept`] or [`Session::reject`].
     Requested,
@@ -86,6 +88,7 @@ pub enum WtEvent {
 
 /// Why a call on a session failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum WtError {
     /// The session is not in a state that allows the call.
     State,
@@ -598,6 +601,8 @@ impl Session {
                 Ok(())
             }
             Event::DatagramReceived => self.on_datagrams(conn),
+            // An event added to the engine later means nothing to the session yet.
+            _ => Ok(()),
         };
         if let Err(e) = result {
             self.fail(conn, now, e);

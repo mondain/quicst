@@ -14,12 +14,14 @@ fn payload(s: &Settings) -> Vec<u8> {
 }
 
 fn client(d02: bool, d16: bool, d17: bool) -> Settings {
-    Settings {
-        connect_protocol: false,
-        h3_datagram: true,
-        wt_d02: d02,
-        wt_d16: d16,
-        wt_d17: d17,
+    {
+        let mut c = Settings::default();
+        c.connect_protocol = false;
+        c.h3_datagram = true;
+        c.wt_d02 = d02;
+        c.wt_d16 = d16;
+        c.wt_d17 = d17;
+        c
     }
 }
 

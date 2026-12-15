@@ -250,11 +250,13 @@ impl Net {
 }
 
 fn session_request() -> Session {
-    Session::client(ConnectRequest {
-        authority: "localhost".into(),
-        path: "/live".into(),
-        origin: Some("https://example.test".into()),
-        protocols: vec!["moqt-18".into(), "moqt-17".into()],
+    Session::client({
+        let mut c = ConnectRequest::default();
+        c.authority = "localhost".into();
+        c.path = "/live".into();
+        c.origin = Some("https://example.test".into());
+        c.protocols = vec!["moqt-18".into(), "moqt-17".into()];
+        c
     })
 }
 

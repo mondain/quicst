@@ -24,4 +24,7 @@ pub use connection::{
 pub use endpoint::{Endpoint, Handle};
 pub use provider::default_provider;
 pub use quicst_recovery::{Algorithm as CongestionControl, Instant};
+/// The TLS library whose types appear in this crate's API (configurations, providers, key
+/// exchange groups), at the version the engine was built with.
+pub use rustls;
 pub use sendbuf::SharedBytes;

@@ -7,6 +7,7 @@ use core::time::Duration;
 
 /// Loss detection settings.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct Config {
     /// Largest UDP payload in use, for the initial window.
     pub max_datagram_size: u64,
@@ -34,6 +35,7 @@ impl Default for Config {
 
 /// What the caller must do after [`Recovery::on_timeout`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TimeoutAction {
     /// Nothing; the timer was stale.
     None,

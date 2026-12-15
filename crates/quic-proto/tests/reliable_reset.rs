@@ -74,9 +74,10 @@ fn the_prefix_survives_loss() {
 
 #[test]
 fn without_the_extension_the_caller_is_told_to_reset_plainly() {
-    let scfg = Config {
-        reliable_reset: false,
-        ..Config::default()
+    let scfg = {
+        let mut c = Config::default();
+        c.reliable_reset = false;
+        c
     };
     let mut net = Net::with_config(Config::default(), scfg);
     up(&mut net);

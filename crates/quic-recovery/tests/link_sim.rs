@@ -44,9 +44,10 @@ fn run_with(
     one_way_ms: u64,
     seed: u64,
 ) -> Outcome {
-    let cfg = Config {
-        is_server: true,
-        ..Config::default()
+    let cfg = {
+        let mut c = Config::default();
+        c.is_server = true;
+        c
     };
     let mut r: Recovery<AnyController> =
         Recovery::new(cfg, AnyController::new(algo, cfg.max_datagram_size));

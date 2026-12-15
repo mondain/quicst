@@ -638,6 +638,7 @@ impl QsEndpoint {
                         ..QsEvent::default()
                     }
                 }
+                _ => continue,
             };
             self.events.push_back(e);
         }
@@ -677,6 +678,7 @@ fn stream_err(e: StreamError) -> c_int {
         StreamError::Unknown => QS_ERR_NOT_FOUND,
         StreamError::Closed => QS_ERR_STREAM_CLOSED,
         StreamError::Reset => QS_ERR_RESET,
+        _ => QS_ERR_INTERNAL,
     }
 }
 

@@ -132,6 +132,7 @@ pub struct ConnectionCloseFrame<'a> {
 
 /// A QUIC frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Frame<'a> {
     /// A run of this many PADDING bytes.
     Padding(usize),

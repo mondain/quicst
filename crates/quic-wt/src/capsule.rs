@@ -12,6 +12,7 @@ const MAX_CAPSULE: u64 = 16 * 1024;
 
 /// A capsule read from, or written to, the CONNECT stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Capsule {
     /// The session is closed.
     Close {

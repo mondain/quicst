@@ -7,7 +7,7 @@
 set -eu -o pipefail
 cd "$(dirname "$0")/.."
 python3 -I - <<'PY'
-import json, os, subprocess, sys
+import glob, json, os, shutil, subprocess, sys, tempfile
 
 def cargo(*args):
     return subprocess.run(["cargo", *args], check=True, capture_output=True, text=True).stdout
@@ -37,7 +37,16 @@ for p in sorted(meta["packages"], key=lambda p: p["name"]):
 if bad:
     sys.exit("package-check:\n  " + "\n  ".join(bad))
 args = [a for n in publishable for a in ("-p", n)]
-built = subprocess.run(["cargo", "package", "--allow-dirty", "--quiet", *args])
+# Cargo unpacks the sibling crates of a dry run into its source cache under the version number
+# and never refreshes them, so a second run would build against the first run's code. Drop our
+# own crates from the caches of local registries (names start with "-"; crates.io's do not),
+# and build in a new target directory so that no old artifact is reused either.
+home = os.environ.get("CARGO_HOME", os.path.expanduser("~/.cargo"))
+for stale in glob.glob(os.path.join(home, "registry", "*", "-*", "quicst*")):
+    shutil.rmtree(stale) if os.path.isdir(stale) else os.remove(stale)
+with tempfile.TemporaryDirectory(prefix="package-check-") as target:
+    built = subprocess.run(["cargo", "package", "--allow-dirty", "--quiet", *args],
+                           env={**os.environ, "CARGO_TARGET_DIR": target})
 if built.returncode:
     sys.exit("package-check: the packages do not build")
 print(f"package-check: {len(publishable)} crates package and build: {', '.join(publishable)}")

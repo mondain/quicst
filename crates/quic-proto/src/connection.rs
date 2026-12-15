@@ -65,6 +65,7 @@ pub enum Dir {
 
 /// Connection settings and the transport parameters we advertise.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Config {
     /// Idle timeout (0 disables).
     pub max_idle_timeout: Duration,
@@ -162,6 +163,7 @@ impl Default for Config {
 
 /// Why a connection ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CloseReason {
     /// Error code (transport or application).
     pub code: u64,
@@ -175,6 +177,7 @@ pub struct CloseReason {
 
 /// Things the application should react to.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Event {
     /// The handshake finished.
     Connected,
@@ -404,6 +407,7 @@ pub mod ecn {
 
 /// Where ECN validation stands for the path (RFC 9000 section 13.4.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum EcnStatus {
     /// Disabled by configuration.
     Off,
@@ -615,6 +619,7 @@ struct Stream {
 
 /// Counters for diagnostics.
 #[derive(Debug, Default, Clone, Copy)]
+#[non_exhaustive]
 pub struct Stats {
     /// Datagrams received.
     pub datagrams_recv: u64,
@@ -894,10 +899,11 @@ impl Connection {
         now: Instant,
     ) -> Self {
         let mtu = cfg.max_udp_payload.max(MIN_INITIAL);
-        let rec_cfg = RecConfig {
-            max_datagram_size: mtu as u64,
-            is_server: side == Side::Server,
-            ..RecConfig::default()
+        let rec_cfg = {
+            let mut c = RecConfig::default();
+            c.max_datagram_size = mtu as u64;
+            c.is_server = side == Side::Server;
+            c
         };
         let recovery = Recovery::new(
             rec_cfg,
@@ -1729,6 +1735,8 @@ impl Connection {
                     self.events.push_back(Event::DatagramReceived);
                 }
             }
+            // `Frame` may gain variants; one the parser knows and we do not must not be ignored.
+            _ => return Err((FRAME_ENCODING_ERROR, "frame type not handled")),
         }
         Ok(())
     }
@@ -2478,6 +2486,7 @@ impl Connection {
                     }
                 }
                 TimeoutAction::None => {}
+                _ => {}
             }
         }
     }
@@ -4038,6 +4047,7 @@ impl Connection {
 
 /// Why a server could not accept a first datagram.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum AcceptError {
     /// The datagram is shorter than the 1200 bytes an Initial requires.
     TooShort,
@@ -4049,6 +4059,7 @@ pub enum AcceptError {
 
 /// Stream operation errors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum StreamError {
     /// No such stream, or it does not support this operation.
     Unknown,
@@ -4099,20 +4110,21 @@ fn encode_params(
     origin: &ServerOrigin,
 ) -> Vec<u8> {
     let v = VarInt::new;
-    let mut p = TransportParams {
-        max_idle_timeout: v(cfg.max_idle_timeout.as_millis() as u64),
-        max_udp_payload_size: v(cfg.max_udp_payload.max(cfg.max_mtu) as u64),
-        initial_max_data: v(cfg.initial_max_data),
-        initial_max_stream_data_bidi_local: v(cfg.initial_max_stream_data),
-        initial_max_stream_data_bidi_remote: v(cfg.initial_max_stream_data),
-        initial_max_stream_data_uni: v(cfg.initial_max_stream_data),
-        initial_max_streams_bidi: v(cfg.initial_max_streams_bidi),
-        initial_max_streams_uni: v(cfg.initial_max_streams_uni),
-        initial_source_connection_id: Some(*scid),
-        active_connection_id_limit: v(cfg.active_cid_limit.max(2)),
-        max_datagram_frame_size: cfg.max_datagram_frame_size.and_then(v),
-        reset_stream_at: cfg.reliable_reset,
-        ..TransportParams::default()
+    let mut p = {
+        let mut c = TransportParams::default();
+        c.max_idle_timeout = v(cfg.max_idle_timeout.as_millis() as u64);
+        c.max_udp_payload_size = v(cfg.max_udp_payload.max(cfg.max_mtu) as u64);
+        c.initial_max_data = v(cfg.initial_max_data);
+        c.initial_max_stream_data_bidi_local = v(cfg.initial_max_stream_data);
+        c.initial_max_stream_data_bidi_remote = v(cfg.initial_max_stream_data);
+        c.initial_max_stream_data_uni = v(cfg.initial_max_stream_data);
+        c.initial_max_streams_bidi = v(cfg.initial_max_streams_bidi);
+        c.initial_max_streams_uni = v(cfg.initial_max_streams_uni);
+        c.initial_source_connection_id = Some(*scid);
+        c.active_connection_id_limit = v(cfg.active_cid_limit.max(2));
+        c.max_datagram_frame_size = cfg.max_datagram_frame_size.and_then(v);
+        c.reset_stream_at = cfg.reliable_reset;
+        c
     };
     if side == Side::Server {
         let token = origin.reset_key.map_or_else(

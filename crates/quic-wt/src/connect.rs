@@ -13,6 +13,7 @@ const MAX_PROTOCOLS: usize = 64;
 
 /// An extended CONNECT request asking for a WebTransport session.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Request {
     /// The `:protocol` pseudo-header.
     pub protocol: String,
@@ -30,6 +31,7 @@ pub struct Request {
 
 /// The response to a WebTransport request.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Response {
     /// The HTTP status; 2xx accepts the session.
     pub status: u16,

@@ -136,15 +136,16 @@ fn serve_loop(
     verbose: bool,
     shard: Option<u8>,
 ) -> Result<(), String> {
-    let cfg = Config {
-        initial_max_streams_bidi: 1000,
-        initial_max_streams_uni: 100,
-        max_datagram_frame_size: None,
-        max_mtu: max_mtu(),
-        key_update_interval: key_update_interval(),
-        congestion_control: congestion_control(),
-        cid_shard: shard,
-        ..Config::default()
+    let cfg = {
+        let mut c = Config::default();
+        c.initial_max_streams_bidi = 1000;
+        c.initial_max_streams_uni = 100;
+        c.max_datagram_frame_size = None;
+        c.max_mtu = max_mtu();
+        c.key_update_interval = key_update_interval();
+        c.congestion_control = congestion_control();
+        c.cid_shard = shard;
+        c
     };
     let mut ep = Endpoint::new(cfg, Some(tls));
     // QUIC_PERF_RETRY=1: make every client prove its address with a Retry first.
@@ -342,12 +343,13 @@ pub fn run_client(cfg: ClientConfig) -> Result<Report, String> {
         .with_custom_certificate_verifier(Arc::new(AcceptAny(provider)))
         .with_no_client_auth();
     tls.alpn_protocols = vec![crate::ALPN.as_bytes().to_vec()];
-    let ccfg = Config {
-        max_mtu: max_mtu(),
-        key_update_interval: key_update_interval(),
-        congestion_control: congestion_control(),
-        max_datagram_frame_size: None,
-        ..Config::default()
+    let ccfg = {
+        let mut c = Config::default();
+        c.max_mtu = max_mtu();
+        c.key_update_interval = key_update_interval();
+        c.congestion_control = congestion_control();
+        c.max_datagram_frame_size = None;
+        c
     };
     let mut ep = Endpoint::new(ccfg, None);
     let any: SocketAddr = if cfg.remote.is_ipv4() {
@@ -530,10 +532,11 @@ pub fn run_idle(
         .with_no_client_auth();
     tls.alpn_protocols = vec![crate::ALPN.as_bytes().to_vec()];
     let tls = Arc::new(tls);
-    let cfg = Config {
-        max_datagram_frame_size: None,
-        max_idle_timeout: Duration::from_secs(120),
-        ..Config::default()
+    let cfg = {
+        let mut c = Config::default();
+        c.max_datagram_frame_size = None;
+        c.max_idle_timeout = Duration::from_secs(120);
+        c
     };
     let mut ep = Endpoint::new(cfg, None);
     let any: SocketAddr = if remote.is_ipv4() {

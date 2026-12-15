@@ -164,9 +164,10 @@ fn fresh_initial_from(rng: &mut Rng, i: u64) -> Vec<u8> {
 #[test]
 fn a_flood_of_initials_is_capped_and_then_asked_to_retry() {
     let (_, stls) = tls();
-    let cfg = Config {
-        max_pending_handshakes: 2,
-        ..Config::default()
+    let cfg = {
+        let mut c = Config::default();
+        c.max_pending_handshakes = 2;
+        c
     };
     let mut server = Endpoint::new(cfg, Some(stls));
     let now = Instant::from_micros(1_000_000);
@@ -195,9 +196,10 @@ fn a_flood_of_initials_is_capped_and_then_asked_to_retry() {
 #[test]
 fn the_connection_cap_drops_new_initials() {
     let (_, stls) = tls();
-    let cfg = Config {
-        max_connections: 3,
-        ..Config::default()
+    let cfg = {
+        let mut c = Config::default();
+        c.max_connections = 3;
+        c
     };
     let mut server = Endpoint::new(cfg, Some(stls));
     let now = Instant::from_micros(1_000_000);

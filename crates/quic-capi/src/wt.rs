@@ -90,11 +90,13 @@ pub unsafe extern "C" fn qs_wt_connect(
         } else {
             format!("{host}:{}", addr.port())
         };
-        let request = ConnectRequest {
-            authority,
-            path: path.into(),
-            origin: origin.map(String::from),
-            protocols: offered,
+        let request = {
+            let mut c = ConnectRequest::default();
+            c.authority = authority;
+            c.path = path.into();
+            c.origin = origin.map(String::from);
+            c.protocols = offered;
+            c
         };
         let mut tls = (*tls).clone();
         tls.alpn_protocols = vec![b"h3".to_vec()];
@@ -141,6 +143,7 @@ impl QsEndpoint {
                     w.closed = Some((u64::from(code), flags, reason));
                     continue;
                 }
+                _ => continue,
             };
             self.events.push_back(QsEvent {
                 kind,
@@ -193,6 +196,7 @@ fn wt_err(e: WtError) -> c_int {
         WtError::State => QS_ERR_STATE,
         WtError::Protocol => QS_ERR_ARG,
         WtError::Stream(e) => stream_err(e),
+        _ => QS_ERR_INTERNAL,
     }
 }
 

@@ -20,6 +20,7 @@ pub use settings::Settings;
 
 /// The WebTransport draft a session speaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Draft {
     /// draft-ietf-webtrans-http3-02, what browsers speak.
     D02 = 2,

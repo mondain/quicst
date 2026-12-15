@@ -121,9 +121,10 @@ fn prefix_split_at_every_byte() {
 
 #[test]
 fn prefix_precedes_data_when_flow_control_is_exhausted() {
-    let scfg = Config {
-        initial_max_data: 600,
-        ..Config::default()
+    let scfg = {
+        let mut c = Config::default();
+        c.initial_max_data = 600;
+        c
     };
     let mut net = Net::with_config(
         Config::default(),

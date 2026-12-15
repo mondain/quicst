@@ -57,13 +57,15 @@ fn settle(net: &mut Net) {
 /// them open.
 fn bytes_per_stream(n: usize) -> usize {
     let mut net = Net::with_config(
-        quicst_proto::Config {
-            initial_max_streams_bidi: 2000,
-            ..quicst_proto::Config::default()
+        {
+            let mut c = quicst_proto::Config::default();
+            c.initial_max_streams_bidi = 2000;
+            c
         },
-        quicst_proto::Config {
-            initial_max_streams_bidi: 2000,
-            ..quicst_proto::Config::default()
+        {
+            let mut c = quicst_proto::Config::default();
+            c.initial_max_streams_bidi = 2000;
+            c
         },
     );
     assert!(net.run_until(Duration::from_secs(5), |n| {

@@ -41,9 +41,10 @@ fn upload(net: &mut Net, len: usize, limit: Duration) -> Vec<u8> {
 /// side drops a packet or loses data across the updates.
 #[test]
 fn keys_are_updated_on_a_schedule() {
-    let cfg = Config {
-        key_update_interval: 150,
-        ..Config::default()
+    let cfg = {
+        let mut c = Config::default();
+        c.key_update_interval = 150;
+        c
     };
     let mut net = Net::with_config(cfg.clone(), cfg);
     assert!(net.run_until(Duration::from_secs(5), |n| connected(n)));
@@ -67,9 +68,10 @@ fn keys_are_updated_on_a_schedule() {
 
 #[test]
 fn a_zero_interval_never_updates_on_its_own() {
-    let cfg = Config {
-        key_update_interval: 0,
-        ..Config::default()
+    let cfg = {
+        let mut c = Config::default();
+        c.key_update_interval = 0;
+        c
     };
     let mut net = Net::with_config(cfg.clone(), cfg);
     assert!(net.run_until(Duration::from_secs(5), |n| connected(n)));
@@ -84,10 +86,11 @@ fn a_zero_interval_never_updates_on_its_own() {
 /// stops and closes with AEAD_LIMIT_REACHED (0xf) instead of exceeding it.
 #[test]
 fn the_packet_limit_closes_the_connection_instead_of_being_exceeded() {
-    let cfg = Config {
-        key_update_interval: 0,
-        packet_limit: Some(300),
-        ..Config::default()
+    let cfg = {
+        let mut c = Config::default();
+        c.key_update_interval = 0;
+        c.packet_limit = Some(300);
+        c
     };
     let mut net = Net::with_config(cfg, Config::default());
     assert!(net.run_until(Duration::from_secs(5), |n| connected(n)));
