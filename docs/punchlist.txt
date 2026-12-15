@@ -123,7 +123,7 @@ H. Publishing to crates.io (surveyed 2026-12-14 at v0.3.0; nothing is published 
  [ ] H6 API docs: undocumented public items in wt (73), C API (33), udp (8), proto (1).
  [ ] H7 Public API review: the types of proto, wt, driver and udp have no #[non_exhaustive], so adding a field
         or variant breaks callers; rustls 0.23 types are part of the API.
- [ ] H8 Enable private vulnerability reporting on GitHub: SECURITY.md points to it and it is off.
+ [x] H8 Private vulnerability reporting on GitHub, which SECURITY.md points to (enabled 2026-12-14).
  [ ] H9 Tests in a published package do not build (they use the unpublished quic-harness). Accept, or move
         the certificate helper somewhere they can reach.
  [ ] H10 Release process: RELEASING.txt (publish order, what the gate checks), a CI dry run of cargo package,
