@@ -1,0 +1,2 @@
+# The release libraries ship the header and notices; Windows builds must not turn them into CRLF.
+* text=auto eol=lf
