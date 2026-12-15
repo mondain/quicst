@@ -11,7 +11,7 @@ Claims are source-verified or covered by a named test; "not audited" means we di
 | Sans-I/O QUIC v1 core | Yes, written from the RFCs; core forbids `unsafe` | Yes | Yes | kuic is now only a test oracle and perf peer, never in the shipped libraries |
 | TLS 1.3 | rustls; rind | rustls (rind) | aws-lc-rs or ring | |
 | Post-quantum key exchange | X25519MLKEM768 in the `post-quantum` build; see the next section | X25519MLKEM768 (negotiated with quicst, both directions) | not audited | |
-| Congestion control | NewReno (default), CUBIC, BBR (v1 state machine, ack-rate bandwidth estimate) | BBR3, CUBIC, GCC, SCReAM | BBR, CUBIC, NewReno | Choice per endpoint (`congestion_control`); BENCHMARKS "Congestion control choices". BBR on a real lossy link is unverified |
+| Congestion control | NewReno (default), CUBIC, BBR (v1 state machine, ack-rate bandwidth estimate) | BBR3, CUBIC, GCC, SCReAM | BBR, CUBIC, NewReno | Choice per endpoint (`congestion_control`); benchmarks/2026-12-11-feature-checks.md "Congestion control choices". BBR on a real lossy link is unverified |
 | Pacing | Token bucket, `2 x cwnd / srtt` | yes | yes | Needed once GSO bursts were on |
 | GCC / SCReAM (real-time media) | No | Yes | No | |
 | Multipath (RFC 10069) | No | Negotiated, only path 0 runs | not documented | |
@@ -23,9 +23,9 @@ Claims are source-verified or covered by a named test; "not audited" means we di
 | `sendmmsg` / `recvmmsg` | `sendmmsg` implemented, opt-in (`Driver::set_send_many`, `QUIC_SENDMMSG=1`, C `qs_config.send_many`); `recvmmsg` implemented, opt-in (`Driver::set_recv_many`, `QUIC_RECVMMSG=1`, C `qs_config.recv_many`); `recvmsg` with GRO by default | `recvmmsg` | both | Loopback: `sendmmsg` fan-out about 8% less time per datagram, `recvmmsg` fan-in about 21% on the receive side; both off by default until measured on a NIC (ADR-0002) |
 | io_uring driver | No | Yes (`moq-uring`) | No | |
 | SO_REUSEPORT worker steering | Yes (Linux): `quic_udp::bind_group`, `Driver::bind_group`, C `qs_bind_group`; CID-sharded classic BPF, `Config::cid_shard` | Yes | Yes | One endpoint per worker thread. The relay starts N workers with `-Dquicst.workers=N`, `QUICST_WORKERS` or `server.quicst.workers`. Also member by member: C `qs_bind_reuseport`, JNI `QuicstServer.setWorker`, moq5 `moq_quicst_listener_cfg_t.worker_index/worker_count` (one server or listener per worker) |
-| Retry, Version Negotiation, stateless reset | Yes | not audited | not audited | BENCHMARKS "Stateless responses" |
+| Retry, Version Negotiation, stateless reset | Yes | not audited | not audited | benchmarks/2026-12-11-feature-checks.md "Stateless responses" |
 | Key update | Yes, scheduled by AEAD limits and on request | Yes | not audited | Interop-tested with a client that updates every 200 and every 500 packets |
-| 0-RTT, session tickets, NEW_TOKEN | Yes; 0-RTT opt-in (replayable). 0-RTT is refused under a shared stateless ticket key (rustls) | Disabled by design | Limited | BENCHMARKS "Resumption, 0-RTT and NEW_TOKEN". Not tested against picoquic or msquic 0-RTT |
+| 0-RTT, session tickets, NEW_TOKEN | Yes; 0-RTT opt-in (replayable). 0-RTT is refused under a shared stateless ticket key (rustls) | Disabled by design | Limited | benchmarks/2026-12-11-feature-checks.md "Resumption, 0-RTT and NEW_TOKEN". Not tested against picoquic or msquic 0-RTT |
 | PMTU discovery | Yes, probing to a configurable ceiling, with black-hole detection | Yes | Yes, no black-hole detection | |
 | ECN | Yes, marks ECT(0), validates feedback | Classic ECN for BBR3 | Not marked | Not tested against a real CE-marking bottleneck |
 | Connection migration | Passive, client-initiated, and server preferred address | not documented | Passive server side only | Preferred address also tested over real sockets (`tests/c/preferred.c`) and in the relay |
@@ -56,7 +56,7 @@ Claims are source-verified or covered by a named test; "not audited" means we di
 |---|---|
 | picoquic, msquic | 41-case matrix passes, both directions, including Retry, key update at 500 packets, NAT rebinding, migration and a large ClientHello (`tools/interop.sh`); it also passes with the post-quantum build, where these two peers negotiate a classical group |
 | kuic | Passes as client and server (Retry, key update) |
-| Bulk transfer, native pairs, 200 MB download | quicst 11.3 Gbit/s, kuic 9.7, msquic 9.1, picoquic 6.5, with GSO and 8 MiB socket buffers (BENCHMARKS, "rind in place of aws-lc-rs"). mvfstr was not in that run |
+| Bulk transfer, native pairs, 200 MB download | quicst 11.3 Gbit/s, kuic 9.7, msquic 9.1, picoquic 6.5, with GSO and 8 MiB socket buffers (benchmarks/2026-12-14-rind.md). mvfstr was not in that run |
 | Idle memory per stream | quicst about 547 bytes, picoquic about 583, kuic about 650 to 700, msquic about 5,270 |
 
 ### Integration surface

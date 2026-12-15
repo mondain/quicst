@@ -129,6 +129,6 @@ Fuzzing how-to (needs a nightly toolchain and `cargo install cargo-fuzz`):
     Fan-out comparison (tools/fanout.sh) and the mvfstr target: single connection about 3% ahead of mvfstr,
     fan-out level with it; endpoint bursts per connection, inline sent-packet records, zero-copy stream_write_shared.
     Shared writes are in the C ABI, JNI/Java and the moq5 adapter.
-    The relay forwards large payloads through shared buffers (docs/BENCHMARKS.md, relay fan-out) and retries a FETCH refused as overloaded.
+    The relay forwards large payloads through shared buffers (docs/benchmarks/2026-12-12-relay-fanout.md) and retries a FETCH refused as overloaded.
     The publisher session death at about 125 subscribers is fixed (relay FINs its request streams; quicst adapter declares HOLD_BIDI_INPUT).
     Open: the relay does not coalesce identical upstream FETCHes; both mmsg paths measured on loopback only; session tickets are per worker unless a shared ticket key is set.
