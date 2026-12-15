@@ -8,13 +8,13 @@ Each ported file also carries an `SPDX-License-Identifier` line and the upstream
 
 | Area | Written from |
 |---|---|
-| `quic-proto` | RFC 9000 (connection, streams, flow control, ACK generation, close, idle), RFC 9001 (handshake driving, key discard), RFC 9221 (datagrams); TLS via rustls QUIC API; no upstream QUIC source consulted |
-| `quic-recovery` | RFC 9002 (RTT estimation, loss detection, PTO, persistent congestion, NewReno); no upstream source consulted; tested against a deterministic lossy-link simulation |
-| `quic-crypto` | RFC 9001 (secrets, AEAD nonce, header protection, key update, retry tag), RFC 8446 section 7.1 (HKDF-Expand-Label); primitives from the `rind` crate; vectors from RFC 9001 appendix A.1, A.2 and A.4; no upstream QUIC source consulted |
-| `quic-udp` | Linux `udp(7)` man page (UDP_SEGMENT, UDP_GRO), `cmsg(3)`, `sendmsg(2)`, `recvmsg(2)`; written from the kernel interface, no upstream source copied (kuic-sock and quinn-udp were not read for this crate) |
-| `quic-recovery` pacer | RFC 9002 section 7.7 (pacing); design of the token bucket is ours; mvfstr, quinn and msquic pacers were not read |
-| `quic-wire` | RFC 9000, RFC 9221 (written 2026-12-11: varint, packet numbers, CIDs, headers, frames, transport parameters; test vectors from RFC 9000 App. A and RFC 9001 App. A.2; no upstream source consulted) |
-| `quic-wt` settings, capsules, error codes | RFC 9114, RFC 9297, draft-ietf-webtrans-http3 -02/-16/-17 |
+| `quicst-proto` | RFC 9000 (connection, streams, flow control, ACK generation, close, idle), RFC 9001 (handshake driving, key discard), RFC 9221 (datagrams); TLS via rustls QUIC API; no upstream QUIC source consulted |
+| `quicst-recovery` | RFC 9002 (RTT estimation, loss detection, PTO, persistent congestion, NewReno); no upstream source consulted; tested against a deterministic lossy-link simulation |
+| `quicst-crypto` | RFC 9001 (secrets, AEAD nonce, header protection, key update, retry tag), RFC 8446 section 7.1 (HKDF-Expand-Label); primitives from the `rind` crate; vectors from RFC 9001 appendix A.1, A.2 and A.4; no upstream QUIC source consulted |
+| `quicst-udp` | Linux `udp(7)` man page (UDP_SEGMENT, UDP_GRO), `cmsg(3)`, `sendmsg(2)`, `recvmsg(2)`; written from the kernel interface, no upstream source copied (kuic-sock and quinn-udp were not read for this crate) |
+| `quicst-recovery` pacer | RFC 9002 section 7.7 (pacing); design of the token bucket is ours; mvfstr, quinn and msquic pacers were not read |
+| `quicst-wire` | RFC 9000, RFC 9221 (written 2026-12-11: varint, packet numbers, CIDs, headers, frames, transport parameters; test vectors from RFC 9000 App. A and RFC 9001 App. A.2; no upstream source consulted) |
+| `quicst-wt` settings, capsules, error codes | RFC 9114, RFC 9297, draft-ietf-webtrans-http3 -02/-16/-17 |
 
 ## Ported pieces
 

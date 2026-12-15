@@ -15,6 +15,18 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: tools/crypto-deps.sh
+      - run: tools/package-check.sh
+  audit:
+    # Known vulnerabilities in any lock file fail the run; unmaintained crates only warn.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal
+      - run: rustup default stable
+      - run: cargo install cargo-audit --locked
+      - run: cargo audit
+      - run: cargo audit --file fuzz/Cargo.lock
+      - run: cargo audit --file interop/wt/Cargo.lock
   msrv:
     runs-on: ubuntu-24.04
     steps:

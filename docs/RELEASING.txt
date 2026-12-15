@@ -1,15 +1,17 @@
 quicst versioning and release policy
 ====================================
 
-Status: in use since 0.1.0. quicst is 0.x, unaudited, and nothing is
-published to crates.io (every crate has publish = false). What is "released" today is a tag, the
-native libraries built from it, and the C header that goes with them.
+Status: in use since 0.1.0. quicst is 0.x and unaudited. What is "released" is a tag, the native
+libraries built from it, and the C header that goes with them. The library crates are ready for
+crates.io but have not been published there yet (section 9).
 
 1. What is versioned
 
-One version for the whole workspace, SemVer, written once in each crate's Cargo.toml (they must
-all match; tools/release-check.sh checks it). qs_version() returns it. Git tags are vMAJOR.MINOR.PATCH.
-Pre-releases: v0.2.0-rc.1. There are no per-crate versions: the crates are not separately usable.
+One version for the whole workspace, SemVer, written in each crate's Cargo.toml and again for
+each published crate in [workspace.dependencies] at the top (all must match;
+tools/release-check.sh checks it). qs_version() returns it. Git tags are vMAJOR.MINOR.PATCH.
+Pre-releases: v0.2.0-rc.1. There are no per-crate versions: the crates are published together and
+depend on each other by that version.
 
 The public surfaces, in the order consumers feel a break:
 
@@ -20,8 +22,8 @@ The public surfaces, in the order consumers feel a break:
      name, so a rename breaks the relay at load or call time).
   c. Behaviour on the wire: transport parameters offered, extensions enabled by default,
      ALPN handling. A peer notices these.
-  d. The Rust crate APIs (quic-proto and friends). Internal until a crate is published; they may
-     change in any release. Do not depend on them from outside the workspace.
+  d. The Rust crate APIs (quicst-proto and friends). Before 1.0 they may change in any MINOR.
+     Types that are expected to grow are #[non_exhaustive].
 
 2. What a version number means (0.x)
 
@@ -83,10 +85,12 @@ Until 1.0, MINOR is the breaking-change number and PATCH is everything compatibl
 
 6. Cutting a release
 
-  1. Pick the version from section 2. Set it in every crates/*/Cargo.toml, run cargo build
-     --workspace so Cargo.lock follows, and commit "Release X.Y.Z".
+  1. Pick the version from section 2. Set it in every crates/*/Cargo.toml and in
+     [workspace.dependencies], run cargo build --workspace so Cargo.lock follows, and commit
+     "Release X.Y.Z".
   2. Run tools/release-check.sh X.Y.Z [picoquicdemo certdir secnetperf msquic-lib-dir]. It checks
-     the versions agree, formatting, clippy for both TLS variants, tests on stable and MSRV, the C
+     the versions agree, that the crates package and build (tools/package-check.sh), known
+     vulnerabilities (cargo audit), licence notices, formatting, clippy for both TLS variants, tests on stable and MSRV, the C
      test in both variants, and (when the peer binaries are given) the interop matrix. Fix
      anything it reports; do not tag over a failure.
   3. Diff quicst.h against the previous tag (section 3) and the relay's native declarations
@@ -104,7 +108,8 @@ Until 1.0, MINOR is the breaking-change number and PATCH is everything compatibl
      before publishing.
   6. Publish the release. Bump main to the next development version only when the next change
      needs it (a PATCH bump is not needed between releases).
-  7. Tell the consumers: moq5 and moqxr rebuild against the new header; the relay bundles the
+  7. Publish the crates from the tag (section 9).
+  8. Tell the consumers: moq5 and moqxr rebuild against the new header; the relay bundles the
      libraries via its quicst Maven profile and bumps the version it expects.
 
 7. Deprecation
@@ -120,3 +125,28 @@ usable. Behaviour changes to defaults get the same notice.
   - ABI diffing is manual (section 3); an abidiff or header-compat job in CI would replace it.
   - The relay's expected quicst version is not checked at load time; a version handshake between
     libquicst_jni and QuicstServer would turn a mismatched pair into a clear error.
+
+9. Publishing to crates.io
+
+Published: quicst-wire, quicst-crypto, quicst-recovery, quicst-udp, quicst-proto, quicst-driver,
+quicst-wt and quicst-capi. Not published: quicst-jni, quicst-harness, quicst-perf. Directory
+names under crates/ keep the quic- prefix.
+
+A published version can never be replaced or removed, only yanked, so publish last, from a clean
+checkout of the tag, after the gate and the native libraries have passed.
+
+  cargo publish --locked -p quicst-wire -p quicst-crypto -p quicst-recovery -p quicst-udp \
+    -p quicst-proto -p quicst-driver -p quicst-wt -p quicst-capi
+
+Cargo orders them by dependency. --dry-run does everything but the upload.
+
+  - The first publish of each name needs a crates.io API token (cargo login). crates.io limits how
+    fast new names can be created (a burst of 5 at the time of writing), so the first release
+    may stop part way; run the command again with the crates that are left.
+  - After the first publish, set up trusted publishing for each crate on crates.io and delete the
+    token.
+  - From the second release on, run cargo semver-checks (cargo install cargo-semver-checks)
+    against the published version before choosing between PATCH and MINOR.
+
+The published packages leave out tests/, which use the unpublished quicst-harness; run tests from
+the repository.

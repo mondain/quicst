@@ -7,6 +7,7 @@
 # stable and on the minimum Rust version, the C API test (both variants), and, when the peer
 # binaries are given, the interop matrix. Exits non-zero on the first failure.
 set -eu
+command -v cargo-audit >/dev/null || { echo "install cargo-audit: cargo install cargo-audit --locked" >&2; exit 1; }
 VERSION=${1:?version, for example 0.2.0}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
@@ -19,10 +20,20 @@ for f in crates/*/Cargo.toml; do
   v=$(sed -n 's/^version *= *"\(.*\)"/\1/p' "$f" | head -1)
   [ "$v" = "$VERSION" ] || { echo "  $f has version $v"; bad=1; }
 done
+# The published crates depend on each other by the versions in [workspace.dependencies].
+while read -r line; do
+  case $line in *"version = \"$VERSION\""*) ;; *) echo "  Cargo.toml: $line"; bad=1 ;; esac
+done < <(grep '^quicst[-a-z]* = .*version = ' Cargo.toml)
 [ $bad = 0 ] || { echo "versions disagree with $VERSION" >&2; exit 1; }
 
 step "Cargo.lock is current"
 cargo metadata --locked --format-version 1 >/dev/null
+
+step "the crates package for crates.io"
+tools/package-check.sh
+
+step "no known vulnerabilities in the dependencies"
+cargo audit
 
 step "third-party licence notices are current"
 tools/third-party-licenses.sh --check
