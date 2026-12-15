@@ -16,6 +16,10 @@ Each ported file also carries an `SPDX-License-Identifier` line and the upstream
 | `quicst-wire` | RFC 9000, RFC 9221 (written 2026-12-11: varint, packet numbers, CIDs, headers, frames, transport parameters; test vectors from RFC 9000 App. A and RFC 9001 App. A.2; no upstream source consulted) |
 | `quicst-wt` settings, capsules, error codes | RFC 9114, RFC 9297, draft-ietf-webtrans-http3 -02/-16/-17 |
 
+Not in the table above because no upstream is involved (written for this project, nothing copied; the only ported files are the two listed under "Ported pieces", and `grep SPDX-License-Identifier` finds only those): `quicst-driver` (blocking driver over `quicst-udp` and the engine, ADR-0002), `quicst-capi` and `quicst-clib` (the C API in `quicst.h` and the library built from it, our own design), `quicst-jni` (the JNI library, written against the interface the red5 MoQ relay's `QuicTransportOperations` defines), `quicst` (a facade that re-exports other crates), `quicst-perf` (the QUIC performance protocol, draft-banks-quic-performance, as a server and client; picoquic's quicperf and msquic's `secnetperf` are used as running peers), `examples/` and `tools/`.
+
+The design survey (`docs/DESIGN_SURVEY.md`, 2026-12-11) read picoquic, msquic, mvfstr and kuic for ideas. It is a list of ideas, not code; the rule above still applies.
+
 ## Ported pieces
 
 | File in this repo | Upstream project | Upstream path and commit | What was ported | Licence |
@@ -25,4 +29,4 @@ Each ported file also carries an `SPDX-License-Identifier` line and the upstream
 
 ## Dependencies (not ports)
 
-Third-party crates are listed in `Cargo.lock` and keep their own licences; the notices for those linked into the shipped libraries are in `THIRD-PARTY-LICENSES.txt`. Currently the harness depends on kuic 0.1.2 (MIT OR Apache-2.0) as a backend and oracle.
+Third-party crates are listed in `Cargo.lock` and keep their own licences; the notices for those linked into the shipped libraries are in `THIRD-PARTY-LICENSES.txt`. Currently the harness depends on kuic 0.1.2 (MIT OR Apache-2.0) as a backend and oracle; none of the shipped libraries link it. The TLS and crypto stack is rustls with `rind` 0.5.0 (a mix of Apache-2.0, ISC, MIT and BSD-3-Clause components; its notices are in `THIRD-PARTY-LICENSES.txt`; below 1.0, unaudited, see the README). The interop and WebTransport test peers (`interop/wt` uses `web-transport-quinn`) and the benchmark peers are run, not linked or copied: picoquic, msquic, mvfstr, kuic and imquic. imquic, which is built on picoquic, was run as a peer and its source was searched only for connection limits; nothing was taken from it.

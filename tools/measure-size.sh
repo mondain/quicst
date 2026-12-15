@@ -17,6 +17,6 @@ for f in "$MQLIB"/libmsquic*.so*; do [ -f "$f" ] && [ ! -L "$f" ] && mql=$((mql+
 printf '%-34s %10s bytes\n' "own engine perf server" "$own" "kuic perf server" "$kuic" "picoquicdemo (static, all-in-one)" "$pq" "secnetperf" "$mq" "libmsquic (shared)" "$mql"
 echo
 echo "dependency crates (cargo tree, normal edges, unique, excluding the root):"
-for p in quic-wire quic-crypto quic-recovery quic-proto kuic; do
+for p in quicst-wire quicst-crypto quicst-recovery quicst-proto kuic; do
   printf '  %-16s %s\n' "$p" "$(cargo tree -p $p -e normal --prefix none | sort -u | grep -v "^$p " | wc -l)"
 done
