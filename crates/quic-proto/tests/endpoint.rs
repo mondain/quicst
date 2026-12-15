@@ -1,5 +1,5 @@
-use quic_harness::certs::Identity;
-use quic_proto::{Config, Dir, Endpoint, Instant};
+use quicst_harness::certs::Identity;
+use quicst_proto::{Config, Dir, Endpoint, Instant};
 use rustls::RootCertStore;
 use rustls::pki_types::ServerName;
 use std::net::SocketAddr;
@@ -11,7 +11,7 @@ fn tls() -> (Arc<rustls::ClientConfig>, Arc<rustls::ServerConfig>) {
     let id = Identity::self_signed(&["localhost"]).unwrap();
     let mut roots = RootCertStore::empty();
     roots.add(id.cert.clone()).unwrap();
-    let p = quic_proto::default_provider();
+    let p = quicst_proto::default_provider();
     let mut s = rustls::ServerConfig::builder_with_provider(p.clone())
         .with_protocol_versions(&[&rustls::version::TLS13])
         .unwrap()
@@ -91,7 +91,7 @@ fn one_server_endpoint_serves_many_connections() {
         for h in server.handles() {
             let c = server.connection(h).unwrap();
             while let Some(
-                quic_proto::Event::StreamReadable(id) | quic_proto::Event::StreamOpened(id),
+                quicst_proto::Event::StreamReadable(id) | quicst_proto::Event::StreamOpened(id),
             ) = c.poll_event()
             {
                 if replied.contains(&(h, id)) {
@@ -187,8 +187,8 @@ fn resumed_sessions_use_fresh_transport_parameters() {
             }
             while let Some(e) = client.connection(h).unwrap().poll_event() {
                 match e {
-                    quic_proto::Event::Connected => ok = true,
-                    quic_proto::Event::Closed(r) => panic!("round {round}: closed: {r:?}"),
+                    quicst_proto::Event::Connected => ok = true,
+                    quicst_proto::Event::Closed(r) => panic!("round {round}: closed: {r:?}"),
                     _ => {}
                 }
             }

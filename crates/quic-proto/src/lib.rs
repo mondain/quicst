@@ -22,5 +22,5 @@ pub use connection::{
 };
 pub use endpoint::{Endpoint, Handle};
 pub use provider::default_provider;
-pub use quic_recovery::{Algorithm as CongestionControl, Instant};
+pub use quicst_recovery::{Algorithm as CongestionControl, Instant};
 pub use sendbuf::SharedBytes;

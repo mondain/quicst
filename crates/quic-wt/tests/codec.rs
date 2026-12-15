@@ -1,4 +1,4 @@
-use quic_wt::{Capsule, Draft, Settings, app_to_h3, h3_to_app};
+use quicst_wt::{Capsule, Draft, Settings, app_to_h3, h3_to_app};
 
 /// Encoded SETTINGS back to the frame payload `decode` takes.
 fn payload(s: &Settings) -> Vec<u8> {

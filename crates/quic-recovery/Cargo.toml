@@ -1,10 +1,15 @@
 [package]
-name = "quic-recovery"
+name = "quicst-recovery"
 version = "0.3.0"
 description = "QUIC loss detection and congestion control (RFC 9002), sans-I/O."
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-publish = false
+repository.workspace = true
+readme = "README.md"
+keywords = ["quic", "rfc9002", "congestion-control", "no-std"]
+categories = ["network-programming", "algorithms", "no-std"]
+# Tests use the unpublished harness, so they are left out of the package.
+exclude = ["tests/"]
 
 [dependencies]

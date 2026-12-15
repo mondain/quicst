@@ -2,7 +2,7 @@
 //! pass, erase, mark or drop the ECN bits.
 mod common;
 use common::Net;
-use quic_proto::{Dir, EcnStatus, Event, ecn};
+use quicst_proto::{Dir, EcnStatus, Event, ecn};
 use std::time::Duration;
 
 fn connected(net: &Net) -> bool {
@@ -106,9 +106,9 @@ fn ce_marks_are_reported_and_slow_the_sender_without_loss() {
 
 #[test]
 fn ecn_off_in_the_config_never_marks() {
-    let cfg = quic_proto::Config {
+    let cfg = quicst_proto::Config {
         ecn: false,
-        ..quic_proto::Config::default()
+        ..quicst_proto::Config::default()
     };
     let mut net = Net::with_config(cfg.clone(), cfg);
     let seen = std::rc::Rc::new(std::cell::Cell::new(0u32));

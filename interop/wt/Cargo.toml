@@ -12,7 +12,7 @@ publish = false
 [dev-dependencies]
 anyhow = "1"
 bytes = "1"
-quic-capi = { path = "../../crates/quic-capi" }
+quicst-capi = { path = "../../crates/quic-capi" }
 rcgen = "0.14"
 rustls = { version = "0.23", default-features = false, features = ["std", "aws_lc_rs"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }

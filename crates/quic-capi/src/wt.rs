@@ -2,7 +2,7 @@
 //! become the ordinary `QS_EV_*` events, and the stream and datagram functions go through it.
 
 use super::*;
-use quic_wt::{ConnectRequest, Session, WtError, WtEvent};
+use quicst_wt::{ConnectRequest, Session, WtError, WtEvent};
 
 /// The C API's state of one WebTransport connection.
 pub(crate) struct Wt {
@@ -158,7 +158,7 @@ impl QsEndpoint {
     }
 
     /// The connection of a session is gone: report the end of it, once.
-    pub(crate) fn close_wt(&mut self, conn: u64, reason: quic_proto::CloseReason) {
+    pub(crate) fn close_wt(&mut self, conn: u64, reason: quicst_proto::CloseReason) {
         self.drive_wt(conn);
         let session_end = self.wt.remove(&conn).and_then(|w| w.closed);
         self.wt_timers.remove(&conn);

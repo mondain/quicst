@@ -1,16 +1,21 @@
 [package]
-name = "quic-wt"
+name = "quicst-wt"
 version = "0.3.0"
 description = "WebTransport over HTTP/3 (drafts 02, 16, 17) on the quicst engine, sans-I/O."
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-publish = false
+repository.workspace = true
+readme = "README.md"
+keywords = ["quic", "webtransport", "http3", "sans-io"]
+categories = ["network-programming", "web-programming"]
+# Tests use the unpublished harness, so they are left out of the package.
+exclude = ["tests/"]
 
 [dependencies]
-quic-wire = { path = "../quic-wire" }
-quic-proto = { path = "../quic-proto" }
+quicst-wire = { workspace = true }
+quicst-proto = { workspace = true }
 
 [dev-dependencies]
-quic-harness = { path = "../quic-harness" }
+quicst-harness = { workspace = true }
 rustls = { version = "0.23.47", default-features = false, features = ["std"] }

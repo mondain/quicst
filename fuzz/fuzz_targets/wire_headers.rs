@@ -1,6 +1,6 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use quic_wire::{Header, parse_invariants};
+use quicst_wire::{Header, parse_invariants};
 
 fuzz_target!(|data: &[u8]| {
     let _ = parse_invariants(data);

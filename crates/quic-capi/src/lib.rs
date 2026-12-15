@@ -8,9 +8,9 @@
 //! Connections are named by non-zero 64-bit ids, never by pointers.
 #![allow(clippy::missing_safety_doc)]
 
-use quic_driver::Driver;
-use quic_proto::default_provider;
-use quic_proto::{Config, Dir, Endpoint, Event, Handle, Instant, SharedBytes, StreamError};
+use quicst_driver::Driver;
+use quicst_proto::default_provider;
+use quicst_proto::{Config, Dir, Endpoint, Event, Handle, Instant, SharedBytes, StreamError};
 use rind::{aead, rand};
 use rustls::RootCertStore;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -396,9 +396,9 @@ fn build(cfg: &QsConfig, server: bool) -> Result<QsEndpoint, String> {
     }
     pcfg.keep_alive_interval = Duration::from_millis(u64::from(cfg.keep_alive_ms));
     pcfg.congestion_control = match cfg.congestion_control {
-        1 => quic_proto::CongestionControl::Cubic,
-        2 => quic_proto::CongestionControl::Bbr,
-        _ => quic_proto::CongestionControl::NewReno,
+        1 => quicst_proto::CongestionControl::Cubic,
+        2 => quicst_proto::CongestionControl::Bbr,
+        _ => quicst_proto::CongestionControl::NewReno,
     };
     if let Some(a) = unsafe { cstr(cfg.preferred_addr) } {
         pcfg.preferred_address = Some(a.parse().map_err(|_| "preferred_addr is not ip:port")?);
@@ -1643,7 +1643,7 @@ pub unsafe extern "C" fn qs_stream_reset_at(
         match res {
             Some(Ok(true)) => QS_OK,
             Some(Ok(false)) => QS_ERR_STATE,
-            Some(Err(quic_proto::StreamError::Unknown)) => QS_ERR_ARG,
+            Some(Err(quicst_proto::StreamError::Unknown)) => QS_ERR_ARG,
             Some(Err(x)) => stream_err(x),
             None => QS_ERR_NOT_FOUND,
         }
@@ -1861,7 +1861,7 @@ pub extern "C" fn qs_version() -> *const c_char {
 
 /// Lets another thread cut a `qs_poll` wait short. Unlike every other object here it may be
 /// used from any thread while the endpoint is busy.
-pub struct QsWaker(quic_udp::Waker);
+pub struct QsWaker(quicst_udp::Waker);
 
 /// A waker for the endpoint's driver (after `qs_bind`); null if there is none.
 #[unsafe(no_mangle)]

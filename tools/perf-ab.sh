@@ -15,14 +15,14 @@ save() {
   local out=$1 t=$ROOT/target
   mkdir -p "$out/lib" "$out/lib-pq"
   cd "$ROOT"
-  cargo build --release --locked -p quic-capi -p quic-jni --features quic-capi/post-quantum,quic-jni/post-quantum
+  cargo build --release --locked -p quicst-capi -p quicst-jni --features quicst-capi/post-quantum,quicst-jni/post-quantum
   cp "$t/release/libquicst.so" "$t/release/libquicst_jni.so" "$out/lib-pq/"
-  cargo build --release --locked -p quic-capi -p quic-jni
+  cargo build --release --locked -p quicst-capi -p quicst-jni
   cp "$t/release/libquicst.so" "$t/release/libquicst_jni.so" "$out/lib/"
-  cargo build --release --locked -p quic-perf
+  cargo build --release --locked -p quicst-perf
   cp "$t/release/quic-perf" "$out/"
   local hs
-  hs=$(cargo test --release --locked -p quic-proto --test handshake_cost --no-run 2>&1 |
+  hs=$(cargo test --release --locked -p quicst-proto --test handshake_cost --no-run 2>&1 |
     sed -n 's/.*Executable.*(\(.*\))$/\1/p')
   cp "$hs" "$out/handshake_cost"
   git rev-parse HEAD > "$out/commit"

@@ -2,7 +2,7 @@
 
 mod common;
 use common::Net;
-use quic_proto::{Dir, Event};
+use quicst_proto::{Dir, Event};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -57,13 +57,13 @@ fn settle(net: &mut Net) {
 /// them open.
 fn bytes_per_stream(n: usize) -> usize {
     let mut net = Net::with_config(
-        quic_proto::Config {
+        quicst_proto::Config {
             initial_max_streams_bidi: 2000,
-            ..quic_proto::Config::default()
+            ..quicst_proto::Config::default()
         },
-        quic_proto::Config {
+        quicst_proto::Config {
             initial_max_streams_bidi: 2000,
-            ..quic_proto::Config::default()
+            ..quicst_proto::Config::default()
         },
     );
     assert!(net.run_until(Duration::from_secs(5), |n| {

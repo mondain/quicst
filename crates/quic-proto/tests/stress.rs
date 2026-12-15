@@ -1,6 +1,6 @@
 mod common;
 use common::Net;
-use quic_proto::{Config, Dir, Event};
+use quicst_proto::{Config, Dir, Event};
 use std::time::Duration;
 
 fn connected(net: &Net) -> bool {
@@ -205,7 +205,7 @@ fn an_idle_connection_times_out_on_both_sides() {
     );
 }
 
-fn with_cc(cc: quic_proto::CongestionControl) -> Net {
+fn with_cc(cc: quicst_proto::CongestionControl) -> Net {
     let cfg = Config {
         congestion_control: cc,
         ..Config::default()
@@ -213,18 +213,18 @@ fn with_cc(cc: quic_proto::CongestionControl) -> Net {
     Net::with_config(cfg.clone(), cfg)
 }
 
-fn clean(cc: quic_proto::CongestionControl) {
+fn clean(cc: quicst_proto::CongestionControl) {
     let mut net = with_cc(cc);
     exchange(&mut net, 700_000, 900_000, Duration::from_secs(60));
 }
 
-fn periodic(cc: quic_proto::CongestionControl) {
+fn periodic(cc: quicst_proto::CongestionControl) {
     let mut net = with_cc(cc);
     net.loss = Box::new(|_, i| i % 7 == 3);
     exchange(&mut net, 400_000, 400_000, Duration::from_secs(200));
 }
 
-fn random(cc: quic_proto::CongestionControl, seed: u64) {
+fn random(cc: quicst_proto::CongestionControl, seed: u64) {
     let mut net = with_cc(cc);
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15 ^ seed.wrapping_mul(0x1234_5678_9abc_def1));
     net.loss = Box::new(move |_, _| rng.next() % 100 < 10);
@@ -235,7 +235,7 @@ macro_rules! cc_tests {
     ($($name:ident: $cc:ident,)*) => {$(
         mod $name {
             use super::*;
-            use quic_proto::CongestionControl::$cc;
+            use quicst_proto::CongestionControl::$cc;
             #[test] fn clean_network() { clean($cc); }
             #[test] fn periodic_loss() { periodic($cc); }
             #[test] fn random_loss_seed1() { random($cc, 1); }

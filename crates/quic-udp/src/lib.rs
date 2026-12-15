@@ -485,7 +485,7 @@ mod fanout_bench {
     use super::*;
     use std::time::Instant;
 
-    /// `cargo test -p quic-udp --release fanout -- --ignored --nocapture`
+    /// `cargo test -p quicst-udp --release fanout -- --ignored --nocapture`
     /// One socket sends to many peers: per-message `send` against `send_many`, for GSO bursts
     /// of several sizes (1 = a plain datagram per peer, as in a relay fanning out small objects).
     #[test]
@@ -600,7 +600,7 @@ mod recv_many_tests {
         assert!(rx.recv_many(&mut buf[..100], 65536, &mut out).is_err());
     }
 
-    /// `cargo test -p quic-udp --release recv_fanin -- --ignored --nocapture`
+    /// `cargo test -p quicst-udp --release recv_fanin -- --ignored --nocapture`
     /// 64 senders, one datagram each per round, one receiver: `recv` per datagram against
     /// `recv_many`, ns per datagram (sender cost included; it is the same in both).
     #[test]

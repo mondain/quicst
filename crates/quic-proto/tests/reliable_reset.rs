@@ -2,7 +2,7 @@
 //! reliable size, then sees the reset.
 mod common;
 use common::Net;
-use quic_proto::{Config, Dir, Event, StreamError};
+use quicst_proto::{Config, Dir, Event, StreamError};
 use std::time::Duration;
 
 fn up(net: &mut Net) {

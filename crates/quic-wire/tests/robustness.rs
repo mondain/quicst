@@ -4,7 +4,7 @@
 //! `cargo fuzz` targets live in `fuzz/` for coverage-guided runs on nightly; this file is the
 //! stable-toolchain regression net that runs in every CI job.
 
-use quic_wire::{Frame, Header, Reader, TransportParams, VarInt, Writer, parse_invariants};
+use quicst_wire::{Frame, Header, Reader, TransportParams, VarInt, Writer, parse_invariants};
 
 struct Rng(u64);
 impl Rng {

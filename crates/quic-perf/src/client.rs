@@ -8,7 +8,7 @@ use kuic::client;
 use kuic::endpoint::ConnectionHandle;
 use kuic::send::Options;
 use kuic::stream::{Dir, Id as StreamId};
-use quic_harness::Node;
+use quicst_harness::Node;
 
 use crate::{CHUNK, ZEROS, waiter};
 

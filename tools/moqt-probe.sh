@@ -9,7 +9,7 @@ IMQ=$1
 CERTS=${2:-$ROOT/../picoquic/certs}
 PORT=${PORT:-14443}
 WORK=$(mktemp -d)
-cargo build -p quic-capi --manifest-path "$ROOT/Cargo.toml" >/dev/null
+cargo build -p quicst-capi --manifest-path "$ROOT/Cargo.toml" >/dev/null
 LIB=$ROOT/target/debug
 c++ -std=c++17 -Wall -Wextra -Werror -I"$ROOT/crates/quic-capi/include" \
   "$ROOT/examples/moqt_probe.cpp" -L"$LIB" -lquicst -Wl,-rpath,"$LIB" -o "$WORK/moqt_probe"

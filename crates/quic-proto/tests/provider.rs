@@ -2,7 +2,7 @@
 //! differ.
 #![allow(deprecated)]
 mod common;
-use quic_proto::{Dir, Event};
+use quicst_proto::{Dir, Event};
 use rustls::crypto::CryptoProvider;
 use rustls::{CipherSuite, NamedGroup};
 
@@ -10,7 +10,7 @@ use rustls::{CipherSuite, NamedGroup};
 #[test]
 fn the_post_quantum_build_prefers_the_hybrid_group() {
     assert_eq!(
-        quic_proto::default_provider().kx_groups[0].name(),
+        quicst_proto::default_provider().kx_groups[0].name(),
         NamedGroup::X25519MLKEM768
     );
 }
@@ -19,15 +19,15 @@ fn the_post_quantum_build_prefers_the_hybrid_group() {
 mod classical {
     use super::*;
     use crate::common::{ALPN, Net};
-    use quic_harness::certs::Identity;
-    use quic_proto::Config;
+    use quicst_harness::certs::Identity;
+    use quicst_proto::Config;
     use rustls::RootCertStore;
     use std::sync::Arc;
     use std::time::Duration;
 
     #[test]
     fn the_default_build_offers_only_classical_groups() {
-        let got: Vec<NamedGroup> = quic_proto::default_provider()
+        let got: Vec<NamedGroup> = quicst_proto::default_provider()
             .kx_groups
             .iter()
             .map(|g| g.name())
@@ -80,8 +80,8 @@ mod classical {
     #[test]
     fn two_default_peers_agree_on_x25519() {
         let got = negotiated(
-            quic_proto::default_provider(),
-            quic_proto::default_provider(),
+            quicst_proto::default_provider(),
+            quicst_proto::default_provider(),
         );
         assert_eq!(got.as_deref(), Some("X25519"));
     }
@@ -97,8 +97,8 @@ mod classical {
     fn a_peer_with_only_secp256r1_connects_either_way() {
         let p256 = || only(rind_rustls::kx_group::SECP256R1);
         for (c, s) in [
-            (p256(), quic_proto::default_provider()),
-            (quic_proto::default_provider(), p256()),
+            (p256(), quicst_proto::default_provider()),
+            (quicst_proto::default_provider(), p256()),
         ] {
             assert_eq!(negotiated(c, s).as_deref(), Some("secp256r1"));
         }
@@ -106,13 +106,13 @@ mod classical {
 
     #[test]
     fn a_default_client_uses_a_classical_group_against_a_hybrid_server() {
-        let got = negotiated(quic_proto::default_provider(), hybrid());
+        let got = negotiated(quicst_proto::default_provider(), hybrid());
         assert_eq!(got.as_deref(), Some("X25519"));
     }
 
     #[test]
     fn a_hybrid_client_falls_back_against_a_default_server() {
-        let got = negotiated(hybrid(), quic_proto::default_provider());
+        let got = negotiated(hybrid(), quicst_proto::default_provider());
         assert_eq!(got.as_deref(), Some("X25519"));
     }
 }
@@ -121,7 +121,7 @@ mod classical {
 /// suites, turned on by the benchmark harness; no connection here can use them.)
 #[test]
 fn every_tls13_suite_is_offered_aes_128_first() {
-    let got: Vec<CipherSuite> = quic_proto::default_provider()
+    let got: Vec<CipherSuite> = quicst_proto::default_provider()
         .cipher_suites
         .iter()
         .filter(|c| c.tls13().is_some())
@@ -147,11 +147,11 @@ const SUITES: [CipherSuite; 3] = [
 #[test]
 fn each_suite_carries_data_across_a_key_update() {
     for suite in SUITES {
-        let mut client = (*quic_proto::default_provider()).clone();
+        let mut client = (*quicst_proto::default_provider()).clone();
         client.cipher_suites.sort_by_key(|c| c.suite() != suite);
         transfer_across_a_key_update(
             std::sync::Arc::new(client),
-            quic_proto::default_provider(),
+            quicst_proto::default_provider(),
             &format!("{suite:?}"),
         );
     }

@@ -549,37 +549,37 @@ dependencies = [
 ]
 
 [[package]]
-name = "quic-capi"
+name = "quicst-capi"
 version = "0.3.0"
 dependencies = [
- "quic-driver",
- "quic-harness",
- "quic-proto",
- "quic-udp",
- "quic-wt",
+ "quicst-driver",
+ "quicst-harness",
+ "quicst-proto",
+ "quicst-udp",
+ "quicst-wt",
  "rind",
  "rustls",
 ]
 
 [[package]]
-name = "quic-crypto"
+name = "quicst-crypto"
 version = "0.3.0"
 dependencies = [
  "rind",
 ]
 
 [[package]]
-name = "quic-driver"
+name = "quicst-driver"
 version = "0.3.0"
 dependencies = [
- "quic-harness",
- "quic-proto",
- "quic-udp",
+ "quicst-harness",
+ "quicst-proto",
+ "quicst-udp",
  "rustls",
 ]
 
 [[package]]
-name = "quic-harness"
+name = "quicst-harness"
 version = "0.3.0"
 dependencies = [
  "bytes",
@@ -594,62 +594,62 @@ dependencies = [
 ]
 
 [[package]]
-name = "quic-jni"
+name = "quicst-jni"
 version = "0.3.0"
 dependencies = [
  "jni",
- "quic-capi",
+ "quicst-capi",
 ]
 
 [[package]]
-name = "quic-perf"
+name = "quicst-perf"
 version = "0.3.0"
 dependencies = [
  "bytes",
  "kio",
  "kongest",
  "kuic",
- "quic-driver",
- "quic-harness",
- "quic-proto",
+ "quicst-driver",
+ "quicst-harness",
+ "quicst-proto",
  "rustls",
 ]
 
 [[package]]
-name = "quic-proto"
+name = "quicst-proto"
 version = "0.3.0"
 dependencies = [
- "quic-crypto",
- "quic-harness",
- "quic-recovery",
- "quic-wire",
+ "quicst-crypto",
+ "quicst-harness",
+ "quicst-recovery",
+ "quicst-wire",
  "rind",
  "rind-rustls",
  "rustls",
 ]
 
 [[package]]
-name = "quic-recovery"
+name = "quicst-recovery"
 version = "0.3.0"
 
 [[package]]
-name = "quic-udp"
+name = "quicst-udp"
 version = "0.3.0"
 dependencies = [
  "libc",
 ]
 
 [[package]]
-name = "quic-wire"
+name = "quicst-wire"
 version = "0.3.0"
 
 [[package]]
-name = "quic-wt"
+name = "quicst-wt"
 version = "0.3.0"
 dependencies = [
- "quic-harness",
- "quic-proto",
- "quic-wire",
+ "quicst-harness",
+ "quicst-proto",
+ "quicst-wire",
  "rustls",
 ]
 

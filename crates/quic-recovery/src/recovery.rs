@@ -198,7 +198,7 @@ impl<C: Controller> Recovery<C> {
     }
 
     /// Process an ACK frame. `ranges` are inclusive `(smallest, largest)` pairs from the highest
-    /// range down, as `quic_wire::AckFrame::ranges` yields them. `ecn_ce_increase` is true if
+    /// range down, as `quicst_wire::AckFrame::ranges` yields them. `ecn_ce_increase` is true if
     /// the ECN-CE count grew.
     pub fn on_ack_received<I>(
         &mut self,

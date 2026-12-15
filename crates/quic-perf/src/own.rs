@@ -1,12 +1,12 @@
-//! The perf protocol on our own engine (`quic-proto`) over a plain UDP socket.
+//! The perf protocol on our own engine (`quicst-proto`) over a plain UDP socket.
 //!
 //! Same wire behaviour as the kuic-based [`crate::Server`] and [`crate::Client`], so results
 //! from the two backends are comparable and both can be pointed at picoquic and msquic.
 
 use crate::{CHUNK, ClientConfig, Report, ZEROS};
-use quic_harness::certs::Identity;
-use quic_proto::default_provider;
-use quic_proto::{Config, Dir, Endpoint, Event, Handle};
+use quicst_harness::certs::Identity;
+use quicst_proto::default_provider;
+use quicst_proto::{Config, Dir, Endpoint, Event, Handle};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
@@ -52,7 +52,7 @@ impl ServerCertVerifier for AcceptAny {
     }
 }
 
-use quic_driver::{DGRAM_ROOM, Driver};
+use quicst_driver::{DGRAM_ROOM, Driver};
 
 /// `QUIC_PERF_KU_INTERVAL=n` starts a key update every n packets (default: the engine's).
 fn key_update_interval() -> u64 {
@@ -63,8 +63,8 @@ fn key_update_interval() -> u64 {
 }
 
 /// `QUIC_PERF_CC=newreno|cubic|bbr` picks the congestion controller (default NewReno).
-fn congestion_control() -> quic_proto::CongestionControl {
-    use quic_proto::CongestionControl as Cc;
+fn congestion_control() -> quicst_proto::CongestionControl {
+    use quicst_proto::CongestionControl as Cc;
     match std::env::var("QUIC_PERF_CC").as_deref() {
         Ok("cubic") => Cc::Cubic,
         Ok("bbr") => Cc::Bbr,
@@ -222,13 +222,13 @@ fn serve_loop(
 
 /// One buffer of zeros every response shares: the stream references it instead of copying it, as a
 /// relay would hand one received object to every subscriber.
-fn shared_zeros() -> &'static quic_proto::SharedBytes {
-    static Z: std::sync::OnceLock<quic_proto::SharedBytes> = std::sync::OnceLock::new();
+fn shared_zeros() -> &'static quicst_proto::SharedBytes {
+    static Z: std::sync::OnceLock<quicst_proto::SharedBytes> = std::sync::OnceLock::new();
     Z.get_or_init(|| std::sync::Arc::new(ZEROS[..CHUNK].to_vec()))
 }
 
 fn serve(
-    c: &mut quic_proto::Connection,
+    c: &mut quicst_proto::Connection,
     reqs: &mut BTreeMap<u64, Request>,
     stats: &mut ServerStats,
 ) -> bool {
@@ -597,7 +597,7 @@ pub fn run_idle(
             if let Some(c) = ep.connection(*h) {
                 for _ in 0..streams_per_conn {
                     let id = c
-                        .open_stream(quic_proto::Dir::Bi)
+                        .open_stream(quicst_proto::Dir::Bi)
                         .ok_or("peer stream limit reached")?;
                     c.stream_write(id, &[0, 0, 0, 0])
                         .map_err(|e| format!("{e:?}"))?;

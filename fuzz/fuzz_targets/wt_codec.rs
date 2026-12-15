@@ -2,7 +2,7 @@
 //! Every WebTransport and HTTP/3 parser on arbitrary bytes; what parses must encode and parse
 //! again to the same thing.
 use libfuzzer_sys::fuzz_target;
-use quic_wt::{Capsule, Request, Response, Settings};
+use quicst_wt::{Capsule, Request, Response, Settings};
 
 fuzz_target!(|data: &[u8]| {
     if let Ok(s) = Settings::decode(data) {

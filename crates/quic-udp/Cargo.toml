@@ -1,11 +1,16 @@
 [package]
-name = "quic-udp"
+name = "quicst-udp"
 version = "0.3.0"
 description = "Batched UDP I/O for QUIC drivers: Linux GSO/GRO, std fallback elsewhere."
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-publish = false
+repository.workspace = true
+readme = "README.md"
+keywords = ["quic", "udp", "gso", "gro"]
+categories = ["network-programming", "os::linux-apis"]
+# Tests use the unpublished harness, so they are left out of the package.
+exclude = ["tests/"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"

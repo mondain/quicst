@@ -1,4 +1,4 @@
-use quic_crypto::{Secret, Side, Suite, TAG_LEN, initial_keys, keys_from_secret};
+use quicst_crypto::{Secret, Side, Suite, TAG_LEN, initial_keys, keys_from_secret};
 
 fn hex(s: &str) -> Vec<u8> {
     (0..s.len())

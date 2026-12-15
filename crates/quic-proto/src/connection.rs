@@ -5,11 +5,11 @@ use crate::ranges::RangeSet;
 use crate::recvbuf::RecvBuf;
 use crate::sendbuf::SendBuf;
 use crate::tls::Tls;
-use quic_recovery::{
+use quicst_recovery::{
     AnyController, Config as RecConfig, Controller, Instant, Pacer, Recovery, SentPacket,
     Space as RSpace, TimeoutAction,
 };
-use quic_wire::{
+use quicst_wire::{
     ConnectionCloseFrame, ConnectionId, Frame, Frames, Header, PacketType, TransportParams,
     VERSION_1, VarInt, Writer, decode_packet_number, packet_number_len, write_ack, write_long,
     write_short,
@@ -86,7 +86,7 @@ pub struct Config {
     /// Length of our connection IDs.
     pub cid_len: usize,
     /// Worker index placed in the first byte of every connection ID this side issues, so a
-    /// `SO_REUSEPORT` socket group steered by `quic-udp`'s connection ID filter delivers every
+    /// `SO_REUSEPORT` socket group steered by `quicst-udp`'s connection ID filter delivers every
     /// packet of the connection (including after a migration) to the worker that owns it. `None`:
     /// fully random IDs.
     pub cid_shard: Option<u8>,
@@ -97,7 +97,7 @@ pub struct Config {
     /// and at the peer stay quiet (zero: never).
     pub keep_alive_interval: Duration,
     /// Congestion control algorithm (default NewReno).
-    pub congestion_control: quic_recovery::Algorithm,
+    pub congestion_control: quicst_recovery::Algorithm,
     /// Mark packets ECT(0) and act on the peer's ECN feedback (needs an I/O layer that sets and
     /// reads the TOS byte; without one validation simply fails and marking stops).
     pub ecn: bool,
@@ -145,7 +145,7 @@ impl Default for Config {
             cid_shard: None,
             active_cid_limit: 4,
             keep_alive_interval: Duration::ZERO,
-            congestion_control: quic_recovery::Algorithm::NewReno,
+            congestion_control: quicst_recovery::Algorithm::NewReno,
             ecn: true,
             reliable_reset: true,
             stream_drained_events: false,
@@ -1011,11 +1011,11 @@ impl Connection {
 
     fn install_initial_keys(&mut self) {
         let side = if self.side == Side::Client {
-            quic_crypto::Side::Client
+            quicst_crypto::Side::Client
         } else {
-            quic_crypto::Side::Server
+            quicst_crypto::Side::Server
         };
-        let (send, recv) = quic_crypto::initial_keys(self.odcid.as_slice(), side);
+        let (send, recv) = quicst_crypto::initial_keys(self.odcid.as_slice(), side);
         self.spaces[0].send = Some(DirKeys::from_own(send));
         self.spaces[0].recv = Some(DirKeys::from_own(recv));
     }
@@ -2771,7 +2771,7 @@ impl Connection {
         {
             return;
         }
-        match quic_crypto::retry_integrity_tag(self.orig_odcid.as_slice(), body) {
+        match quicst_crypto::retry_integrity_tag(self.orig_odcid.as_slice(), body) {
             Ok(expect) if expect[..] == *tag => {}
             _ => return,
         }
@@ -3242,7 +3242,7 @@ impl Connection {
 
     /// Whether the peer's ECN counts report new CE marks (a congestion signal, RFC 9002
     /// section 7.1). Counts that went backwards are caught by [`Self::ecn_validate`].
-    fn ecn_counts_increased_ce(&self, c: Option<quic_wire::EcnCounts>) -> bool {
+    fn ecn_counts_increased_ce(&self, c: Option<quicst_wire::EcnCounts>) -> bool {
         if self.ecn.status == EcnStatus::Off || self.ecn.status == EcnStatus::Failed {
             return false;
         }
@@ -3251,7 +3251,7 @@ impl Connection {
 
     /// RFC 9000 section 13.4.2: check the counts of an ACK against the marked packets it
     /// newly acknowledged. Any inconsistency turns marking off for the connection.
-    fn ecn_validate(&mut self, c: Option<quic_wire::EcnCounts>) {
+    fn ecn_validate(&mut self, c: Option<quicst_wire::EcnCounts>) {
         if matches!(self.ecn.status, EcnStatus::Off | EcnStatus::Failed) {
             return;
         }
@@ -3796,7 +3796,7 @@ impl Connection {
             let sp = &mut self.spaces[i];
             let counts = if sp.ecn_in.iter().any(|&n| n > 0) {
                 let v = |n: u64| VarInt::new(n).unwrap_or(VarInt::ZERO);
-                Some(quic_wire::EcnCounts {
+                Some(quicst_wire::EcnCounts {
                     ect0: v(sp.ecn_in[0]),
                     ect1: v(sp.ecn_in[1]),
                     ce: v(sp.ecn_in[2]),
@@ -4127,7 +4127,7 @@ fn encode_params(
         p.original_destination_connection_id = origin.original_dcid;
         p.retry_source_connection_id = origin.retry_scid;
         if let Some((addr, cid, reset_token)) = pref {
-            let mut pa = quic_wire::PreferredAddress {
+            let mut pa = quicst_wire::PreferredAddress {
                 ipv4: [0; 4],
                 ipv4_port: 0,
                 ipv6: [0; 16],

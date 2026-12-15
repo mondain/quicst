@@ -33,12 +33,12 @@ cargo fmt --all --check
 step "clippy, default key exchange"
 cargo clippy --workspace --all-targets --locked -- -D warnings
 step "clippy, post-quantum key exchange"
-cargo clippy -p quic-proto -p quic-capi -p quic-jni -p quic-perf --all-targets --features post-quantum -- -D warnings
+cargo clippy -p quicst-proto -p quicst-capi -p quicst-jni -p quicst-perf --all-targets --features post-quantum -- -D warnings
 
 step "tests, stable"
 cargo test --workspace --locked
 step "tests, post-quantum handshakes"
-cargo test -p quic-proto --features post-quantum --locked
+cargo test -p quicst-proto --features post-quantum --locked
 step "tests, Rust $MSRV (minimum)"
 cargo "+$MSRV" test --workspace --locked
 
@@ -48,7 +48,7 @@ step "C API test, post-quantum"
 QUICST_FEATURES=post-quantum tools/capi-test.sh
 
 step "the library reports $VERSION"
-cargo build -p quic-capi --locked >/dev/null
+cargo build -p quicst-capi --locked >/dev/null
 printf '#include <stdio.h>\n#include "quicst.h"\nint main(void){puts(qs_version());return 0;}\n' > "${TMPDIR:-/tmp}/qv.c"
 cc -I crates/quic-capi/include "${TMPDIR:-/tmp}/qv.c" -L target/debug -lquicst -Wl,-rpath,"$ROOT/target/debug" -o "${TMPDIR:-/tmp}/qv"
 got=$("${TMPDIR:-/tmp}/qv"); rm -f "${TMPDIR:-/tmp}/qv" "${TMPDIR:-/tmp}/qv.c"
@@ -56,7 +56,7 @@ got=$("${TMPDIR:-/tmp}/qv"); rm -f "${TMPDIR:-/tmp}/qv" "${TMPDIR:-/tmp}/qv.c"
 
 if [ $# -ge 5 ]; then
   step "interop matrix"
-  cargo build --release --locked -p quic-perf >/dev/null
+  cargo build --release --locked -p quicst-perf >/dev/null
   out=$(mktemp)
   tools/interop.sh "$2" "$3" "$4" "$5" >"$out" 2>&1 || true
   cat "$out"

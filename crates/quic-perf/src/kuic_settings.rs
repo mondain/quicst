@@ -8,7 +8,7 @@ use std::sync::Arc;
 /// Apply the matched settings to `t`. `cc` is `QUIC_PERF_CC`; returns the controller chosen.
 /// kuic has no NewReno (our engine's default), so comparisons run both on CUBIC or BBR.
 pub fn apply(t: &mut transport::Config, cc: Option<&str>) -> Result<&'static str, String> {
-    let ours = quic_proto::Config::default();
+    let ours = quicst_proto::Config::default();
     t.limits.receive_window = NonZeroU64::new(ours.initial_max_data);
     t.limits.stream_receive_window = NonZeroU64::new(ours.initial_max_stream_data);
     t.limits.max_streams = NonZeroU64::new(ours.initial_max_streams_bidi);

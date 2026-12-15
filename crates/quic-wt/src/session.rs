@@ -6,8 +6,8 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
-use quic_proto::{Connection, Dir, Event, Instant, SharedBytes, StreamError};
-use quic_wire::VarInt;
+use quicst_proto::{Connection, Dir, Event, Instant, SharedBytes, StreamError};
+use quicst_wire::VarInt;
 
 use crate::code::*;
 use crate::wire::{get_varint, put_varint};

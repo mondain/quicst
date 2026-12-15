@@ -9,8 +9,8 @@ use bytes::{Buf, Bytes};
 use kuic::send::Options;
 use kuic::stream::Dir;
 use kuic::{client, server};
-use quic_harness::certs::Identity;
-use quic_harness::{BatchedUdpEndpoint, IoStats, Node, SERVER_NAME};
+use quicst_harness::certs::Identity;
+use quicst_harness::{BatchedUdpEndpoint, IoStats, Node, SERVER_NAME};
 
 const TOTAL: usize = 4 << 20;
 

@@ -8,10 +8,10 @@ use std::net::{SocketAddr, ToSocketAddrs};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use quic_harness::certs::Identity;
-use quic_harness::tls::{self, Trust};
-use quic_harness::{BatchedUdpEndpoint, Node};
-use quic_perf::{ALPN, Client, ClientConfig, Server, kuic_settings};
+use quicst_harness::certs::Identity;
+use quicst_harness::tls::{self, Trust};
+use quicst_harness::{BatchedUdpEndpoint, Node};
+use quicst_perf::{ALPN, Client, ClientConfig, Server, kuic_settings};
 
 const USAGE: &str = "\
 usage:
@@ -19,7 +19,7 @@ usage:
   quic-perf client [--engine kuic|own] --target HOST:PORT [--name SNI] [--streams N]
                    [--up BYTES] [--down BYTES] (--count N | --duration SECS)
 
---engine own runs on this project's own QUIC engine (quic-proto); kuic is the default.
+--engine own runs on this project's own QUIC engine (quicst-proto); kuic is the default.
 QUIC_PERF_CC=cubic|bbr picks the congestion controller (kuic: CUBIC when unset; own: NewReno,
 which kuic lacks). QUIC_PERF_MAX_SEGS=1 turns GSO off.
 quic-perf client --target HOST:PORT --idle N [--hold SECS]  opens N idle connections (own engine) and
@@ -54,7 +54,7 @@ fn parse_bytes(s: &str) -> Result<u64, String> {
 
 #[cfg(feature = "heap-stats")]
 #[global_allocator]
-static ALLOC: quic_perf::heap::Counting = quic_perf::heap::Counting;
+static ALLOC: quicst_perf::heap::Counting = quicst_perf::heap::Counting;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -93,7 +93,7 @@ fn server(opts: &std::collections::HashMap<String, String>) -> Result<ExitCode, 
             .unwrap_or("0.0.0.0:4433")
             .parse()
             .map_err(|e| format!("bad --bind: {e}"))?;
-        quic_perf::own::run_server(
+        quicst_perf::own::run_server(
             bind,
             opts.get("verbose").is_some_and(|v| v != "0"),
             opts.get("workers")
@@ -164,7 +164,7 @@ fn client(opts: &std::collections::HashMap<String, String>) -> Result<ExitCode, 
         let hold: f64 = get("hold", "5")
             .parse()
             .map_err(|e| format!("--hold: {e}"))?;
-        quic_perf::own::run_idle(
+        quicst_perf::own::run_idle(
             remote,
             &get("name", "localhost"),
             n,
@@ -200,7 +200,7 @@ fn client(opts: &std::collections::HashMap<String, String>) -> Result<ExitCode, 
         return Err("give --count or --duration".into());
     }
     if opts.get("engine").is_some_and(|e| e == "own") {
-        let r = quic_perf::own::run_client(cfg)?;
+        let r = quicst_perf::own::run_client(cfg)?;
         return Ok(print_report(&r));
     }
     let mut tls = tls::client_config(Trust::Insecure, &[ALPN]).map_err(|e| e.to_string())?;
@@ -233,7 +233,7 @@ fn client(opts: &std::collections::HashMap<String, String>) -> Result<ExitCode, 
     Ok(print_report(client.report()))
 }
 
-fn print_report(r: &quic_perf::Report) -> ExitCode {
+fn print_report(r: &quicst_perf::Report) -> ExitCode {
     println!(
         "completed={} errors={} elapsed={:.3}s",
         r.completed,

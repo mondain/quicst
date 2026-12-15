@@ -1,7 +1,7 @@
 //! Session resumption and 0-RTT (RFC 9001 section 4.6) between two engine connections.
 mod common;
 use common::{ALPN, Net, configs};
-use quic_proto::{Config, Dir, Event};
+use quicst_proto::{Config, Dir, Event};
 use std::sync::Arc;
 use std::time::Duration;
 

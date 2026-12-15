@@ -3,7 +3,7 @@
 #![allow(deprecated)]
 mod common;
 use common::{ALPN, Net};
-use quic_proto::{Config, Event, default_provider};
+use quicst_proto::{Config, Event, default_provider};
 use rustls::RootCertStore;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};

@@ -2,7 +2,7 @@
 
 mod common;
 use common::Net;
-use quic_proto::{Config, Event};
+use quicst_proto::{Config, Event};
 use std::time::Duration;
 
 fn connected(n: &Net) -> bool {

@@ -2,10 +2,10 @@
 //! a `SO_REUSEPORT` group of server workers steered by connection ID, including clients that
 //! change their source port mid-connection.
 #![allow(deprecated)]
-use quic_driver::Driver;
-use quic_harness::certs::Identity;
-use quic_proto::default_provider;
-use quic_proto::{Config, Dir, Endpoint, Event, Handle};
+use quicst_driver::Driver;
+use quicst_harness::certs::Identity;
+use quicst_proto::default_provider;
+use quicst_proto::{Config, Dir, Endpoint, Event, Handle};
 use rustls::RootCertStore;
 use rustls::pki_types::ServerName;
 use std::net::SocketAddr;

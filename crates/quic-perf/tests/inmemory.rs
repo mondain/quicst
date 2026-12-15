@@ -1,11 +1,11 @@
 use std::time::Duration;
 
-use quic_harness::certs::Identity;
-use quic_harness::tls::{self, Trust};
-use quic_harness::{Pair, SERVER_NAME};
-use quic_perf::{ALPN, Client, ClientConfig, Server};
+use quicst_harness::certs::Identity;
+use quicst_harness::tls::{self, Trust};
+use quicst_harness::{Pair, SERVER_NAME};
+use quicst_perf::{ALPN, Client, ClientConfig, Server};
 
-fn run(streams: usize, up: u64, down: u64, count: u64) -> (quic_perf::Report, u64, u64) {
+fn run(streams: usize, up: u64, down: u64, count: u64) -> (quicst_perf::Report, u64, u64) {
     let identity = Identity::self_signed(&[SERVER_NAME]).unwrap();
     let server_cfg = tls::server_config(identity, &[ALPN]).unwrap();
     let client_cfg = tls::client_config(Trust::Insecure, &[ALPN]).unwrap();

@@ -1,10 +1,10 @@
 //! Two QUIC connections joined by a virtual-time network, each optionally driven by a Session.
 #![allow(dead_code, deprecated)]
 
-use quic_harness::certs::Identity;
-use quic_proto::default_provider;
-use quic_proto::{Config, Connection, Dir, Event, Instant};
-use quic_wt::{ConnectRequest, Request, Session, Settings, WtError, WtEvent};
+use quicst_harness::certs::Identity;
+use quicst_proto::default_provider;
+use quicst_proto::{Config, Connection, Dir, Event, Instant};
+use quicst_wt::{ConnectRequest, Request, Session, Settings, WtError, WtEvent};
 use rustls::RootCertStore;
 use rustls::pki_types::ServerName;
 use std::collections::VecDeque;

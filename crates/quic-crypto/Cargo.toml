@@ -1,11 +1,16 @@
 [package]
-name = "quic-crypto"
+name = "quicst-crypto"
 version = "0.3.0"
 description = "QUIC packet protection (RFC 9001): initial secrets, AEAD, header protection, key update, retry integrity."
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-publish = false
+repository.workspace = true
+readme = "README.md"
+keywords = ["quic", "rfc9001", "packet-protection", "aead"]
+categories = ["network-programming", "cryptography"]
+# Tests use the unpublished harness, so they are left out of the package.
+exclude = ["tests/"]
 
 [dependencies]
 rind = { version = "0.5", default-features = false }

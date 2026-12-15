@@ -1,7 +1,7 @@
-//! A small blocking I/O driver for [`quic_proto::Endpoint`]: owns one UDP socket, moves
+//! A small blocking I/O driver for [`quicst_proto::Endpoint`]: owns one UDP socket, moves
 //! datagrams between it and the endpoint with batching (GSO on send, GRO on receive), and
 //! sleeps until the next packet or timer. Applications that want their own event loop use
-//! `quic-proto` directly and skip this crate.
+//! `quicst-proto` directly and skip this crate.
 //!
 //! The send batch size adapts: a burst of 64 datagrams lands in the receiver's socket buffer
 //! at once, and a receiver with the default buffer drops part of it, while others take it and
@@ -9,8 +9,8 @@
 //! lost and creeps back up while sending is loss free (measured against a picoquic client:
 //! 3.5 Gbit/s at a fixed 64, 4.9 at 8).
 
-use quic_proto::{Endpoint, Instant};
-use quic_udp::{MAX_BATCH_BYTES, MAX_GSO_SEGMENTS, Outgoing, UdpSocket};
+use quicst_proto::{Endpoint, Instant};
+use quicst_udp::{MAX_BATCH_BYTES, MAX_GSO_SEGMENTS, Outgoing, UdpSocket};
 use std::io;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant as Wall};
@@ -41,7 +41,7 @@ pub struct Driver {
     rx: Vec<u8>,
     /// Receive with one `recvmmsg` into `RX_SLOTS` slots instead of one `recvmsg`.
     multi_rx: bool,
-    rx_meta: Vec<quic_udp::Received>,
+    rx_meta: Vec<quicst_udp::Received>,
     tx: Vec<u8>,
     max_segs: usize,
     trace: bool,
@@ -72,12 +72,12 @@ impl Driver {
     }
 
     /// Bind `n` drivers that share `addr` for `n` worker threads (`SO_REUSEPORT`, steered by
-    /// connection ID; see [`quic_udp::bind_group`]). Driver `i` must serve an endpoint whose
+    /// connection ID; see [`quicst_udp::bind_group`]). Driver `i` must serve an endpoint whose
     /// `Config::cid_shard` is `Some(i)`, or [`Endpoint::set_cid_shard`] called with it, so every
     /// packet of a connection, even after a migration, reaches the worker that owns it.
     /// Linux only.
     pub fn bind_group(addr: SocketAddr, n: usize) -> io::Result<Vec<Self>> {
-        quic_udp::bind_group(addr, n)?
+        quicst_udp::bind_group(addr, n)?
             .into_iter()
             .enumerate()
             .map(|(i, sock)| {
@@ -89,10 +89,10 @@ impl Driver {
     }
 
     /// Bind member `index` of `count` for callers that start their workers one at a time; see
-    /// [`quic_udp::bind_member`] for the ordering rules. Give the endpoint
+    /// [`quicst_udp::bind_member`] for the ordering rules. Give the endpoint
     /// `Endpoint::set_cid_shard(Some(index as u8))` (the C API does this).
     pub fn bind_member(addr: SocketAddr, index: usize, count: usize) -> io::Result<Self> {
-        let mut d = Self::from_socket(quic_udp::bind_member(addr, index, count)?)?;
+        let mut d = Self::from_socket(quicst_udp::bind_member(addr, index, count)?)?;
         d.shard = Some(index);
         Ok(d)
     }
@@ -171,7 +171,7 @@ impl Driver {
     }
 
     /// A handle other threads use to cut a [`Driver::wait`] short.
-    pub fn waker(&self) -> quic_udp::Waker {
+    pub fn waker(&self) -> quicst_udp::Waker {
         self.sock.waker()
     }
 

@@ -2,7 +2,7 @@
 //! reader has made room, without the writer touching the stream again.
 mod common;
 use common::Net;
-use quic_proto::{Config, Dir, Event};
+use quicst_proto::{Config, Dir, Event};
 use std::time::Duration;
 
 #[test]

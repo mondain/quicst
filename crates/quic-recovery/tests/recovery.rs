@@ -1,5 +1,5 @@
 use core::time::Duration;
-use quic_recovery::{Config, Controller, Instant, NewReno, Recovery, Space, TimeoutAction};
+use quicst_recovery::{Config, Controller, Instant, NewReno, Recovery, Space, TimeoutAction};
 
 fn t(ms: u64) -> Instant {
     Instant::from_micros(ms * 1000)

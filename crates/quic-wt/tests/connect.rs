@@ -1,4 +1,4 @@
-use quic_wt::{Request, Response};
+use quicst_wt::{Request, Response};
 
 /// The field section inside one HEADERS frame.
 fn section(frame: &[u8]) -> &[u8] {

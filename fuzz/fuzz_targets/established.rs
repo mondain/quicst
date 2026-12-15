@@ -3,8 +3,8 @@
 //! application calls on a handful of streams, and datagrams between the two delivered out of
 //! order, twice or not at all (which makes each side retransmit, split differently).
 use libfuzzer_sys::fuzz_target;
-use quic_harness::certs::Identity;
-use quic_proto::{Config, Connection, Dir, Instant};
+use quicst_harness::certs::Identity;
+use quicst_proto::{Config, Connection, Dir, Instant};
 use rustls::RootCertStore;
 use rustls::pki_types::ServerName;
 use std::sync::{Arc, OnceLock};
@@ -18,7 +18,7 @@ fn tls() -> Tls {
         let id = Identity::self_signed(&["localhost"]).unwrap();
         let mut roots = RootCertStore::empty();
         roots.add(id.cert.clone()).unwrap();
-        let p = quic_proto::default_provider();
+        let p = quicst_proto::default_provider();
         let mut s = rustls::ServerConfig::builder_with_provider(p.clone())
             .with_protocol_versions(&[&rustls::version::TLS13])
             .unwrap()

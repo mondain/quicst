@@ -2,10 +2,10 @@
 //! Frames the fuzzer chooses, inside a correctly protected client Initial, so they reach the
 //! connection's frame handlers (Initial keys derive from the public destination ID).
 use libfuzzer_sys::fuzz_target;
-use quic_crypto::{Side, initial_keys};
-use quic_harness::certs::Identity;
-use quic_proto::{Config, Endpoint, Instant};
-use quic_wire::{ConnectionId, PacketType, VERSION_1, VarInt, Writer, write_long};
+use quicst_crypto::{Side, initial_keys};
+use quicst_harness::certs::Identity;
+use quicst_proto::{Config, Endpoint, Instant};
+use quicst_wire::{ConnectionId, PacketType, VERSION_1, VarInt, Writer, write_long};
 use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
 
@@ -14,7 +14,7 @@ fn tls() -> Arc<rustls::ServerConfig> {
     static T: OnceLock<Arc<rustls::ServerConfig>> = OnceLock::new();
     T.get_or_init(|| {
         let id = Identity::self_signed(&["localhost"]).unwrap();
-        let p = quic_proto::default_provider();
+        let p = quicst_proto::default_provider();
         let mut s = rustls::ServerConfig::builder_with_provider(p)
             .with_protocol_versions(&[&rustls::version::TLS13])
             .unwrap()

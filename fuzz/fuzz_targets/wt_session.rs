@@ -3,9 +3,9 @@
 //! its datagrams, resets, loss and reordering, while the application accepts, rejects, reads,
 //! writes and closes.
 use libfuzzer_sys::fuzz_target;
-use quic_harness::certs::Identity;
-use quic_proto::{Config, Connection, Dir, Instant};
-use quic_wt::{Request, Session, Settings};
+use quicst_harness::certs::Identity;
+use quicst_proto::{Config, Connection, Dir, Instant};
+use quicst_wt::{Request, Session, Settings};
 use rustls::RootCertStore;
 use rustls::pki_types::ServerName;
 use std::sync::{Arc, OnceLock};
@@ -19,7 +19,7 @@ fn tls() -> Tls {
         let id = Identity::self_signed(&["localhost"]).unwrap();
         let mut roots = RootCertStore::empty();
         roots.add(id.cert.clone()).unwrap();
-        let p = quic_proto::default_provider();
+        let p = quicst_proto::default_provider();
         let mut s = rustls::ServerConfig::builder_with_provider(p.clone())
             .with_protocol_versions(&[&rustls::version::TLS13])
             .unwrap()
@@ -134,7 +134,7 @@ fuzz_target!(|data: &[u8]| {
     let mut pair = Pair::connect();
     let mut session = Session::server();
     // The handshake is over before the session sees the connection.
-    session.on_event(&mut pair.conn[1], pair.now, quic_proto::Event::Connected);
+    session.on_event(&mut pair.conn[1], pair.now, quicst_proto::Event::Connected);
     let mut out = vec![0u8; 4096];
     // Start states: nothing sent; settings and a request sent.
     if input.byte().unwrap_or(0) & 1 == 1 {

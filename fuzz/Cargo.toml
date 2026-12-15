@@ -12,11 +12,11 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-quic-wire = { path = "../crates/quic-wire" }
-quic-crypto = { path = "../crates/quic-crypto" }
-quic-proto = { path = "../crates/quic-proto" }
-quic-harness = { path = "../crates/quic-harness" }
-quic-wt = { path = "../crates/quic-wt" }
+quicst-wire = { path = "../crates/quic-wire" }
+quicst-crypto = { path = "../crates/quic-crypto" }
+quicst-proto = { path = "../crates/quic-proto" }
+quicst-harness = { path = "../crates/quic-harness" }
+quicst-wt = { path = "../crates/quic-wt" }
 rustls = { version = "0.23.47", default-features = false, features = ["std"] }
 
 [[bin]]

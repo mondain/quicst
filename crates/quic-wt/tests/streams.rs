@@ -1,8 +1,8 @@
 mod common;
 
 use common::*;
-use quic_proto::{Config, Dir, Event, StreamError};
-use quic_wt::{Session, Settings, WtEvent};
+use quicst_proto::{Config, Dir, Event, StreamError};
+use quicst_wt::{Session, Settings, WtEvent};
 use std::sync::Arc;
 
 fn up() -> Net {
@@ -191,7 +191,7 @@ fn reset_keeps_the_prefix_and_maps_the_code() {
     net.settle();
     net.client
         .conn
-        .stream_reset(id, quic_wt::app_to_h3(quic_wt::Draft::D02, 7))
+        .stream_reset(id, quicst_wt::app_to_h3(quicst_wt::Draft::D02, 7))
         .unwrap();
     assert!(net.until(|n| n.server.as_ref().unwrap().has(&WtEvent::StreamReset(id, 7))));
 }
@@ -211,7 +211,7 @@ fn stop_sending_maps_the_code() {
 #[test]
 fn shared_write_delivers_the_same_bytes() {
     let mut net = up();
-    let shared: quic_proto::SharedBytes = Arc::new(b"one object".to_vec());
+    let shared: quicst_proto::SharedBytes = Arc::new(b"one object".to_vec());
     let (s, c) = net.server().wt();
     let id = s.open_stream(c, Dir::Uni).unwrap();
     assert_eq!(s.stream_write_shared(c, id, &shared, 0, 10).unwrap(), 10);

@@ -1,8 +1,8 @@
 mod common;
 
 use common::*;
-use quic_proto::{Dir, Event};
-use quic_wt::{Draft, Session, Settings, WtError, WtEvent};
+use quicst_proto::{Dir, Event};
+use quicst_wt::{Draft, Session, Settings, WtError, WtEvent};
 
 fn requested(n: &mut Net) -> bool {
     n.server

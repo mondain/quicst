@@ -1,6 +1,6 @@
 mod common;
 use common::Net;
-use quic_proto::{Config, Dir, Event};
+use quicst_proto::{Config, Dir, Event};
 use std::time::Duration;
 
 fn connected(net: &Net) -> bool {
