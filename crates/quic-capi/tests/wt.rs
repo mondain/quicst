@@ -1,7 +1,7 @@
 //! The C API as a WebTransport server, driven through its sans-I/O functions by a `quicst-wt`
 //! client in the same process.
 
-use quicst::*;
+use quicst_capi::*;
 use quicst_harness::certs::Identity;
 use quicst_proto::{Config, Connection, Dir, Instant};
 use quicst_wt::{ConnectRequest, Session, WtEvent};

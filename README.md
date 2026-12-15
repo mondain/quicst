@@ -44,14 +44,14 @@ quicst carries WebTransport over HTTP/3, as a server and a client, in Rust (`cra
 
 ```bash
 cargo test --workspace                 # build and test (Rust 1.91 or newer)
-cargo build --release -p quicst-capi     # C library: target/release/libquicst.{so,a}
+cargo build --release -p quicst-clib     # C library: target/release/libquicst.{so,a}
 cargo build --release -p quicst-jni      # Java library: target/release/libquicst_jni.so
 tools/capi-test.sh                     # C client and server smoke test
 ```
 
 The C header is `crates/quic-capi/include/quicst.h`.
 
-The C library is `quicst`, built by the `quicst-capi` package (link with `-lquicst`). Its files by platform:
+The C library is `quicst`, built by the `quicst-clib` package from the code in `quicst-capi` (link with `-lquicst`). Its files by platform:
 
 | Platform | C library | Java (JNI) library |
 |---|---|---|
@@ -85,7 +85,9 @@ The engine is written from the RFCs and drafts, layered and kept as small as pos
 
 ## What is in the repo
 
-The packages are named `quicst-*`; their directories are `crates/quic-*`. The library packages are ready for crates.io but not published there yet (`docs/RELEASING.txt`, section 9). The C library package is `quicst-capi` and the library it builds is `quicst`.
+Rust applications depend on the `quicst` crate (`crates/quicst`), which gathers the engine, the UDP driver (on by default) and WebTransport (feature `wt`).
+
+The packages are named `quicst` and `quicst-*`; the directories of the latter are `crates/quic-*`. The library packages are ready for crates.io but not published there yet (`docs/RELEASING.txt`, section 9). The C library package is `quicst-capi` and the library it builds is `quicst`.
 
 - `crates/quic-wire` : our own `no_std`, dependency-free, `forbid(unsafe_code)` wire codec written from RFC 9000/9221 (varints, packet numbers, headers, frames, transport parameters), with RFC test vectors and never-panics tests.
 - `crates/quic-crypto` : packet protection from RFC 9001 on `rind`: Initial secrets, AEAD seal/open in place, header protection, key update, Retry integrity tag, with RFC test vectors. Key-exchange agnostic, so hybrid post-quantum TLS groups need no change here (see ADR-0003).
@@ -131,7 +133,7 @@ quicst is a selectable QUIC backend in the red5 MoQ relay, moqxr and libmoq (`mo
 
 ## Post-quantum TLS
 
-All cryptography is [rind](https://github.com/kixel-ai/rind), a pure-Rust library (through `rind-rustls` for TLS), so building needs rustc and a linker: no C compiler or cmake. **Know before you deploy it:** rind is below 1.0, was written with AI coding agents, has had no third-party audit and is not FIPS 140-3 validated (its own documentation says so). There is no FIPS option. AES-128-GCM is preferred (ChaCha20-Poly1305 on a CPU without AES instructions); all three TLS 1.3 suites are offered. The default build offers the classical key exchange groups only: X25519 and secp256r1 (a peer that accepts only secp384r1 cannot connect to it). Build with the cargo feature `post-quantum` (for `quicst-capi` / `quicst-jni`: `cargo build --release -p quicst-capi --features post-quantum`) to offer the hybrid group X25519MLKEM768 first; the handshake falls back to a classical group when the peer lacks it. The ClientHello then spans two Initial packets and the server flight is larger; the engine handles both (tested with loss). `qs_tls_provider()` reports `rind` or `rind+mlkem`, and `qs_conn_kx_group()` the group a connection used. Cost (in-process, release, both ends, one handshake incl. signatures): the default build about 0.28 ms (about 1.6 ms when it used `ring` and negotiated secp384r1), the post-quantum build with X25519 alone about 0.27 ms, with X25519MLKEM768 about 0.33 ms, one more datagram each way. Run `cargo test -p quicst-proto --features post-quantum --release --test post_quantum -- --ignored --nocapture` to reproduce the post-quantum build's figures, and `--test handshake_cost` without the feature for the default build. Certificates and signatures stay classical (no ML-DSA yet). Among the peers tested, only kuic negotiates the hybrid group; the picoquic and msquic builds used here fall back to a classical one.
+All cryptography is [rind](https://github.com/kixel-ai/rind), a pure-Rust library (through `rind-rustls` for TLS), so building needs rustc and a linker: no C compiler or cmake. **Know before you deploy it:** rind is below 1.0, was written with AI coding agents, has had no third-party audit and is not FIPS 140-3 validated (its own documentation says so). There is no FIPS option. AES-128-GCM is preferred (ChaCha20-Poly1305 on a CPU without AES instructions); all three TLS 1.3 suites are offered. The default build offers the classical key exchange groups only: X25519 and secp256r1 (a peer that accepts only secp384r1 cannot connect to it). Build with the cargo feature `post-quantum` (for the C and Java libraries: `cargo build --release -p quicst-clib --features post-quantum`, or `-p quicst-jni`) to offer the hybrid group X25519MLKEM768 first; the handshake falls back to a classical group when the peer lacks it. The ClientHello then spans two Initial packets and the server flight is larger; the engine handles both (tested with loss). `qs_tls_provider()` reports `rind` or `rind+mlkem`, and `qs_conn_kx_group()` the group a connection used. Cost (in-process, release, both ends, one handshake incl. signatures): the default build about 0.28 ms (about 1.6 ms when it used `ring` and negotiated secp384r1), the post-quantum build with X25519 alone about 0.27 ms, with X25519MLKEM768 about 0.33 ms, one more datagram each way. Run `cargo test -p quicst-proto --features post-quantum --release --test post_quantum -- --ignored --nocapture` to reproduce the post-quantum build's figures, and `--test handshake_cost` without the feature for the default build. Certificates and signatures stay classical (no ML-DSA yet). Among the peers tested, only kuic negotiates the hybrid group; the picoquic and msquic builds used here fall back to a classical one.
 
 ## Versioning and releases
 

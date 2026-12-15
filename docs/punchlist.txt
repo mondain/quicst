@@ -102,12 +102,11 @@ F. Later
  Out of scope for now: WebTransport/HTTP3, qlog
 
 H. Publishing to crates.io (surveyed 2026-12-14 at v0.3.0; nothing is published yet)
- tools/package-check.sh packages and builds the eight library crates: wire, crypto, recovery, udp,
- proto, driver, wt and the C API.
+ tools/package-check.sh packages and builds the nine library crates: quicst, wire, crypto,
+ recovery, udp, proto, driver, wt and the C API.
 
- Open
-[ ] H1 What the crate "quicst" is (free on crates.io): the engine, a facade over it for Rust users, or the C API. The C API package is quicst-capi for now; its library name "quicst" would clash with a facade crate of that name, so a facade means renaming that lib target while keeping the libquicst file names. quicst-jni, quicst-harness and quicst-perf stay unpublished.
-Done
+ Done
+[x] H1 The crate "quicst" is the Rust library: it re-exports the engine, the driver (default feature) and WebTransport (feature wt). The C library moved to the unpublished quicst-clib, because cargo names libquicst after a target called quicst and two packages cannot both have one; quicst-capi holds the code.
 [x] H2 Names: every package is quicst-*, with the imports (quicst_proto and friends). Directories under crates/ keep quic-.
 [x] H3 Published crates depend on each other by version, from [workspace.dependencies].
 [x] H4 LICENSE in every published package, NOTICE in quicst-wt.
@@ -117,7 +116,7 @@ Done
 [x] H8 Private vulnerability reporting on GitHub, which SECURITY.md points to (enabled 2026-12-14).
 [x] H9 The packages leave out tests/ (they use the unpublished harness); tests run from the repository.
 [x] H10 RELEASING.txt section 9 (order, token, what cannot be undone); tools/package-check.sh in CI and in the release gate; cargo audit in CI and in the gate.
-[ ] H11 First publish (8 crates): needs a crates.io token and approval. Then set up trusted publishing, and run cargo semver-checks from the second release on.
+[ ] H11 First publish (9 crates): needs a crates.io token and approval. Then set up trusted publishing, and run cargo semver-checks from the second release on.
  The renames change crate names and imports, so this is a MINOR release (0.4.0). The C library, header
  and libquicst_jni are unaffected.
 

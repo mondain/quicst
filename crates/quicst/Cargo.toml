@@ -1,0 +1,28 @@
+[package]
+name = "quicst"
+version = "0.3.0"
+description = "A small QUIC v1 library: a sans-I/O engine, a UDP driver and WebTransport"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["quic", "webtransport", "moq", "sans-io"]
+categories = ["network-programming"]
+# Tests use the unpublished harness, so they are left out of the package.
+exclude = ["tests/"]
+
+[dependencies]
+quicst-proto = { workspace = true }
+quicst-driver = { workspace = true, optional = true }
+quicst-udp = { workspace = true, optional = true }
+quicst-wt = { workspace = true, optional = true }
+
+[features]
+default = ["driver"]
+# The blocking UDP driver and the socket layer under it. Leave it out to do the I/O yourself.
+driver = ["dep:quicst-driver", "dep:quicst-udp"]
+# WebTransport over HTTP/3.
+wt = ["dep:quicst-wt"]
+# Offer the hybrid post-quantum group X25519MLKEM768, preferred.
+post-quantum = ["quicst-proto/post-quantum"]

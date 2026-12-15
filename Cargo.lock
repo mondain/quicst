@@ -549,6 +549,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "quicst"
+version = "0.3.0"
+dependencies = [
+ "quicst-driver",
+ "quicst-proto",
+ "quicst-udp",
+ "quicst-wt",
+]
+
+[[package]]
 name = "quicst-capi"
 version = "0.3.0"
 dependencies = [
@@ -559,6 +569,13 @@ dependencies = [
  "quicst-wt",
  "rind",
  "rustls",
+]
+
+[[package]]
+name = "quicst-clib"
+version = "0.3.0"
+dependencies = [
+ "quicst-capi",
 ]
 
 [[package]]

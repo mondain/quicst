@@ -12,12 +12,6 @@ categories = ["network-programming", "api-bindings"]
 # Tests use the unpublished harness, so they are left out of the package.
 exclude = ["tests/"]
 
-[lib]
-# The library is "quicst" (libquicst.so, libquicst.dylib, quicst.dll); the package keeps the
-# workspace's quic-* naming.
-name = "quicst"
-crate-type = ["cdylib", "staticlib", "rlib"]
-
 [dependencies]
 quicst-wt = { workspace = true }
 quicst-driver = { workspace = true }

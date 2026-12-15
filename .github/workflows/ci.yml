@@ -43,7 +43,7 @@ jobs:
       - run: rustup toolchain install stable --profile minimal
       - run: rustup default stable
       - run: bash tools/capi-test.sh
-      - run: cargo build --release --locked -p quicst-capi -p quicst-jni
+      - run: cargo build --release --locked -p quicst-clib -p quicst-jni
       - run: test -f target/release/libquicst_jni.so
   post-quantum:
     # The build that offers the hybrid X25519MLKEM768 group: lints, the engine tests including

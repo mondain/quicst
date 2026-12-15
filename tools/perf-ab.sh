@@ -15,9 +15,9 @@ save() {
   local out=$1 t=$ROOT/target
   mkdir -p "$out/lib" "$out/lib-pq"
   cd "$ROOT"
-  cargo build --release --locked -p quicst-capi -p quicst-jni --features quicst-capi/post-quantum,quicst-jni/post-quantum
+  cargo build --release --locked -p quicst-clib -p quicst-jni --features quicst-clib/post-quantum,quicst-jni/post-quantum
   cp "$t/release/libquicst.so" "$t/release/libquicst_jni.so" "$out/lib-pq/"
-  cargo build --release --locked -p quicst-capi -p quicst-jni
+  cargo build --release --locked -p quicst-clib -p quicst-jni
   cp "$t/release/libquicst.so" "$t/release/libquicst_jni.so" "$out/lib/"
   cargo build --release --locked -p quicst-perf
   cp "$t/release/quic-perf" "$out/"

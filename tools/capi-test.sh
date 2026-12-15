@@ -8,7 +8,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 INC=$ROOT/crates/quic-capi/include
 WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
 # QUICST_FEATURES=post-quantum builds (and tests) the rind / X25519MLKEM768 variant.
-cargo build -p quicst-capi ${QUICST_FEATURES:+--features "$QUICST_FEATURES"} --manifest-path "$ROOT/Cargo.toml" >/dev/null
+cargo build -p quicst-clib ${QUICST_FEATURES:+--features "$QUICST_FEATURES"} --manifest-path "$ROOT/Cargo.toml" >/dev/null
 LIBDIR=$ROOT/target/debug
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 \
   -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost" -addext "basicConstraints=critical,CA:FALSE" \

@@ -1,6 +1,6 @@
 //! What a Rust user of the C API crate can build from outside it.
 
-use quicst::QsConfig;
+use quicst_capi::QsConfig;
 
 /// `QsConfig` is `#[non_exhaustive]`, so `default()` is how a caller gets one.
 #[test]

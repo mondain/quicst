@@ -1,6 +1,6 @@
 # quicst-capi
 
-The C API of quicst. The library it builds is `quicst` (`libquicst.so`, `libquicst.dylib`, `quicst.dll`), and the header is `include/quicst.h`. Prebuilt libraries are attached to the GitHub releases.
+The C API of quicst, as a Rust library; the header is `include/quicst.h`. To get the C library (`libquicst.so`, `libquicst.dylib`, `quicst.dll`), take a prebuilt one from the GitHub releases or build `cargo build --release -p quicst-clib` in the repository. Rust applications want the `quicst` crate instead.
 
 Part of [quicst](https://github.com/mondain/quicst), a QUIC library for Media over QUIC software. The API may change between minor versions before 1.0.
 
