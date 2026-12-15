@@ -141,12 +141,16 @@ fuzz_target!(|data: &[u8]| {
         let mut settings = Vec::new();
         Settings::client().encode(&mut settings);
         let mut request = Vec::new();
-        { let mut c = Request::default(); c.protocol = "webtransport-h3".into();
-c.scheme = "https".into();
-c.authority = "localhost".into();
-c.path = "/".into();
-c.origin = None;
-c.protocols = vec!["a".into()]; c }
+        {
+            let mut c = Request::default();
+            c.protocol = "webtransport-h3".into();
+            c.scheme = "https".into();
+            c.authority = "localhost".into();
+            c.path = "/".into();
+            c.origin = None;
+            c.protocols = vec!["a".into()];
+            c
+        }
         .encode(&mut request);
         for (dir, bytes) in [(Dir::Bi, request), (Dir::Uni, settings)] {
             let id = pair.conn[0].open_stream(dir).unwrap();

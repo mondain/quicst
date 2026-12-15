@@ -30,7 +30,10 @@ fn tls() -> Arc<rustls::ServerConfig> {
 fn initial(dcid: &[u8], pn: u64, frames: &[u8]) -> Vec<u8> {
     let (send, _) = initial_keys(dcid, Side::Client);
     let mut buf = vec![0u8; 1400];
-    let (d, s) = (ConnectionId::new(dcid).unwrap(), ConnectionId::new(&[1, 2, 3, 4]).unwrap());
+    let (d, s) = (
+        ConnectionId::new(dcid).unwrap(),
+        ConnectionId::new(&[1, 2, 3, 4]).unwrap(),
+    );
     let mut w = Writer::new(&mut buf);
     let l = write_long(&mut w, PacketType::Initial, VERSION_1, &d, &s, &[], 4).unwrap();
     w.bytes(&(pn as u32).to_be_bytes()).unwrap();
@@ -40,9 +43,14 @@ fn initial(dcid: &[u8], pn: u64, frames: &[u8]) -> Vec<u8> {
     w.bytes(&p).unwrap();
     let total = hl + p.len() + 16;
     let mut tmp = [0u8; 2];
-    VarInt::new((total - l.pn_offset) as u64).unwrap().encode_with_len(2, &mut tmp).unwrap();
+    VarInt::new((total - l.pn_offset) as u64)
+        .unwrap()
+        .encode_with_len(2, &mut tmp)
+        .unwrap();
     w.patch(l.length_offset.unwrap(), &tmp).unwrap();
-    send.packet.seal_in_place(pn, &mut buf, hl, p.len()).unwrap();
+    send.packet
+        .seal_in_place(pn, &mut buf, hl, p.len())
+        .unwrap();
     send.header.protect(&mut buf[..total], l.pn_offset).unwrap();
     buf.truncate(total);
     buf
