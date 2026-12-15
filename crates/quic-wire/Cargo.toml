@@ -1,6 +1,6 @@
 [package]
 name = "quicst-wire"
-version = "0.3.0"
+version = "0.4.0"
 description = "QUIC wire formats (RFC 9000, RFC 9221): varints, headers, frames, transport parameters. no_std, no dependencies."
 edition.workspace = true
 license.workspace = true

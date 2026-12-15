@@ -1,8 +1,8 @@
 quicst changelog
 ================
 
-Unreleased
-----------
+0.4.0 (not yet released)
+------------------------
 
 Changed (breaks Rust users of the crates; the C library, header and libquicst_jni are unchanged)
   - The Cargo packages are renamed from quic-* to quicst-*, and the imports with them
