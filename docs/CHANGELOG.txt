@@ -1,8 +1,8 @@
 quicst changelog
 ================
 
-0.4.0 (not yet released)
-------------------------
+0.4.0 (2026-12-14)
+------------------
 
 Changed (breaks Rust users of the crates; the C library, header and libquicst_jni are unchanged)
   - The Cargo packages are renamed from quic-* to quicst-*, and the imports with them
@@ -15,7 +15,8 @@ Added
   - A quicst crate for Rust applications: the engine, the UDP driver and, with the wt feature,
     WebTransport. The C library is built by quicst-clib from the code in quicst-capi.
   - The library crates carry what crates.io needs (licence, README, metadata) and every public
-    item is documented. quicst-proto re-exports the rustls its API uses. Nothing is published yet.
+    item is documented. quicst-proto re-exports the rustls its API uses. They are not on
+    crates.io yet.
 
 0.3.0 (2026-12-14)
 ------------------
