@@ -118,12 +118,12 @@ MIT (see `LICENSE`). Dependencies keep their own licenses: `THIRD-PARTY-LICENSES
 
 ## libmoq and moqxr integration
 
-quicst is a selectable QUIC backend in the red5 MoQ relay, moqxr and libmoq (`moq5`); picoquic stays the default. The integration code belongs to those projects. As of 2026-12-15:
+quicst is a selectable QUIC backend in the red5 MoQ relay, moqxr and libmoq (`moq5`); picoquic stays the default. The integration code belongs to those projects. As of 2026-12-22:
 
 | Project | State |
 |---|---|
 | red5 MoQ relay | merged; the 0.4.0 package names are in an open pull request (red5-moq-relay#46) |
-| moqxr, its own publisher (`-DOPENMOQ_ENABLE_QUICST=ON`, `--quic-stack quicst`) | merged; the library name `quicst` is in [openmoq/moqxr#194](https://github.com/openmoq/moqxr/pull/194) (open) |
+| moqxr, its own publisher (`-DOPENMOQ_ENABLE_QUICST=ON`, `--quic-stack quicst`) | merged, including the library name `quicst` ([openmoq/moqxr#194](https://github.com/openmoq/moqxr/pull/194)) |
 | libmoq (moq5) | [openmoq/moq5#87](https://github.com/openmoq/moq5/pull/87) was closed on purpose; a new pull request follows once quicst has settled |
 | moqxr through libmoq (`--libmoq-backend quicst`) | open: [openmoq/moqxr#191](https://github.com/openmoq/moqxr/pull/191) |
 
