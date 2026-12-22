@@ -543,12 +543,27 @@ impl Socket {
     }
 
     pub fn send(&self, to: SocketAddr, buf: &[u8], segment: usize, ecn: u8) -> io::Result<()> {
+        if self.send_burst(to, buf, segment, ecn)? < buf.len() {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(())
+    }
+
+    /// Send a burst and report how many of its bytes went out: all of them, or a whole number of
+    /// datagrams when the socket buffer filled part way through a burst sent one by one.
+    pub fn send_burst(
+        &self,
+        to: SocketAddr,
+        buf: &[u8],
+        segment: usize,
+        ecn: u8,
+    ) -> io::Result<usize> {
         if segment == 0 || buf.len() <= segment {
-            return self.sendmsg(to, buf, 0, ecn);
+            return self.sendmsg(to, buf, 0, ecn).map(|()| buf.len());
         }
         if self.gso.load(Ordering::Relaxed) {
             match self.sendmsg(to, buf, segment, ecn) {
-                Ok(()) => return Ok(()),
+                Ok(()) => return Ok(buf.len()),
                 Err(e)
                     if matches!(
                         e.raw_os_error(),
@@ -561,21 +576,28 @@ impl Socket {
                 Err(e) => return Err(e),
             }
         }
+        let mut sent = 0;
         for d in buf.chunks(segment) {
-            self.sendmsg(to, d, 0, ecn)?;
+            match self.sendmsg(to, d, 0, ecn) {
+                Ok(()) => sent += d.len(),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock && sent > 0 => break,
+                Err(e) => return Err(e),
+            }
         }
-        Ok(())
+        Ok(sent)
     }
 
     pub fn waker(&self) -> std::sync::Arc<EventFd> {
         self.wake.clone()
     }
 
-    pub fn wait_readable(&self, timeout: Option<Duration>) -> io::Result<bool> {
+    /// Wait until the socket is readable (or, with `writable`, can take more to send), the waker
+    /// fires or `timeout` passes.
+    pub fn wait(&self, timeout: Option<Duration>, writable: bool) -> io::Result<bool> {
         let mut p = [
             libc::pollfd {
                 fd: self.sock.as_raw_fd(),
-                events: libc::POLLIN,
+                events: libc::POLLIN | if writable { libc::POLLOUT } else { 0 },
                 revents: 0,
             },
             libc::pollfd {

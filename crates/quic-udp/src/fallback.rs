@@ -79,20 +79,37 @@ impl Socket {
             ecn: 0,
         })
     }
-    pub fn send(&self, to: SocketAddr, buf: &[u8], segment: usize, _ecn: u8) -> io::Result<()> {
-        if segment == 0 {
-            self.sock.send_to(buf, to)?;
-        } else {
-            for d in buf.chunks(segment) {
-                self.sock.send_to(d, to)?;
-            }
+    pub fn send(&self, to: SocketAddr, buf: &[u8], segment: usize, ecn: u8) -> io::Result<()> {
+        if self.send_burst(to, buf, segment, ecn)? < buf.len() {
+            return Err(io::ErrorKind::WouldBlock.into());
         }
         Ok(())
+    }
+    pub fn send_burst(
+        &self,
+        to: SocketAddr,
+        buf: &[u8],
+        segment: usize,
+        _ecn: u8,
+    ) -> io::Result<usize> {
+        if segment == 0 {
+            self.sock.send_to(buf, to)?;
+            return Ok(buf.len());
+        }
+        let mut sent = 0;
+        for d in buf.chunks(segment) {
+            match self.sock.send_to(d, to) {
+                Ok(_) => sent += d.len(),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock && sent > 0 => break,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(sent)
     }
     pub fn waker(&self) -> std::sync::Arc<EventFd> {
         std::sync::Arc::new(EventFd)
     }
-    pub fn wait_readable(&self, timeout: Option<Duration>) -> io::Result<bool> {
+    pub fn wait(&self, timeout: Option<Duration>, _writable: bool) -> io::Result<bool> {
         // Without poll in std, sleep briefly and report "maybe": callers re-check with recv.
         std::thread::sleep(
             timeout

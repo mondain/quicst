@@ -32,6 +32,8 @@ const ACK_EVERY_BYTES: usize = 48 * 1024;
 const MAX_MSGS: usize = 32;
 /// Transmit buffer when several bursts are gathered: room for a few full ones.
 const MULTI_TX_BYTES: usize = 4 * MAX_BATCH_BYTES + DGRAM_ROOM;
+/// Shortest wait for a full socket buffer to drain.
+const BLOCKED_WAIT: Duration = Duration::from_millis(1);
 /// Datagrams to send without loss before the batch cap grows by 2.
 const GROW_AFTER: u64 = 4096;
 
@@ -52,7 +54,13 @@ pub struct Driver {
     sent_seen: u64,
     /// Gather the bursts of one pass (to any peers) and send them with one `sendmmsg`.
     multi: bool,
+    /// Bursts to hand to the kernel. Not empty between calls only when the socket buffer was full:
+    /// then they hold their part of `tx`, and nothing more is taken from the endpoint until they
+    /// have gone.
     pend: Vec<Pending>,
+    /// Tests: behave as if the socket buffer were full.
+    #[cfg(test)]
+    refuse_sends: bool,
     /// Position in a `SO_REUSEPORT` group, if this driver belongs to one.
     shard: Option<usize>,
 }
@@ -162,6 +170,8 @@ impl Driver {
             sent_seen: 0,
             multi,
             pend: Vec::new(),
+            #[cfg(test)]
+            refuse_sends: false,
             shard: None,
         })
     }
@@ -182,7 +192,8 @@ impl Driver {
     }
 
     /// Wait for a datagram or for the endpoint's next timer, at most `max` (`None`: until
-    /// something happens). Returns whether the socket is readable.
+    /// something happens), and for room in the socket buffer if a send is waiting for it. Returns
+    /// whether something happened.
     pub fn wait(&self, ep: &Endpoint, max: Option<Duration>) -> io::Result<bool> {
         let now = self.now();
         let until_timer = ep
@@ -192,7 +203,12 @@ impl Driver {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
-        self.sock.wait_readable(timeout)
+        if self.pend.is_empty() {
+            return self.sock.wait_readable(timeout);
+        }
+        // Timers that only call for sending stay due until the socket takes more: do not spin.
+        let timeout = timeout.map(|t| t.max(BLOCKED_WAIT.min(max.unwrap_or(BLOCKED_WAIT))));
+        self.sock.wait_readable_or_writable(timeout)
     }
 
     /// Move datagrams between the socket and the endpoint and run due timers. Returns true if
@@ -263,13 +279,15 @@ impl Driver {
             }
         }
         let now = self.now();
-        if ep.poll_timeout().is_some_and(|t| t <= now) {
+        let timer = ep.poll_timeout().is_some_and(|t| t <= now);
+        if timer {
             ep.handle_timeout(now);
-            moved = true;
         }
         self.adapt_batch(ep);
         moved |= self.transmit(ep)?;
-        Ok(moved)
+        // A timer that asks for a send stays due while the socket buffer is full. Calling that
+        // progress would keep the caller from waiting, and it would spin until there is room.
+        Ok(moved || (timer && self.pend.is_empty()))
     }
 
     fn batch_cap(&self) -> usize {
@@ -310,6 +328,12 @@ impl Driver {
     /// one `sendmmsg`.
     fn transmit(&mut self, ep: &mut Endpoint) -> io::Result<bool> {
         let mut moved = false;
+        if !self.pend.is_empty() {
+            if !self.flush_pending()? {
+                return Ok(false);
+            }
+            moved = true;
+        }
         let mut off = 0usize; // end of the data in the buffer
         let mut bstart = 0usize; // start of the open burst (closed ones are queued before it)
         let mut segs = 0usize; // datagrams in the open burst
@@ -335,7 +359,9 @@ impl Driver {
                 dest = None;
                 closed_batch = false;
                 if !self.multi || self.pend.len() >= MAX_MSGS || buffer_full {
-                    self.flush_pending()?;
+                    if !self.flush_pending()? {
+                        break;
+                    }
                     off = 0;
                     bstart = 0;
                 }
@@ -379,7 +405,11 @@ impl Driver {
                 // datagram starts, and this datagram opens the next burst.
                 self.queue(dest, bstart, off, seg_size, batch_ecn);
                 if !self.multi || self.pend.len() >= MAX_MSGS {
-                    self.flush_pending()?;
+                    if !self.flush_pending()? {
+                        // The datagram just taken waits behind the bursts before it.
+                        self.queue(Some(to), off, off + n, n, ecn);
+                        break;
+                    }
                     self.tx.copy_within(off..off + n, 0);
                     off = 0;
                 }
@@ -409,63 +439,60 @@ impl Driver {
         }
     }
 
-    /// Hand every queued burst to the kernel (one `sendmmsg` when `multi`).
-    fn flush_pending(&mut self) -> io::Result<()> {
-        if self.pend.is_empty() {
-            return Ok(());
-        }
-        let res = if self.multi && self.pend.len() > 1 {
-            let msgs: Vec<Outgoing<'_>> = self
-                .pend
-                .iter()
-                .map(|p| Outgoing {
-                    to: p.to,
-                    buf: &self.tx[p.start..p.end],
-                    segment: p.seg,
-                    ecn: p.ecn,
+    /// Hand every queued burst to the kernel (one `sendmmsg` when `multi`). Returns false if the
+    /// socket buffer filled first: the bursts that did not go stay queued, in order, for the next
+    /// call. The engine has counted them as sent, so dropping them would be loss we inflict on
+    /// ourselves.
+    fn flush_pending(&mut self) -> io::Result<bool> {
+        while !self.pend.is_empty() {
+            #[cfg(test)]
+            if self.refuse_sends {
+                return Ok(false);
+            }
+            // Without GSO each burst goes one datagram at a time, and only `send_burst` tells how
+            // much of it went.
+            let res = if self.multi && self.pend.len() > 1 && self.sock.gso_enabled() {
+                let msgs: Vec<Outgoing<'_>> = self
+                    .pend
+                    .iter()
+                    .map(|p| Outgoing {
+                        to: p.to,
+                        buf: &self.tx[p.start..p.end],
+                        segment: p.seg,
+                        ecn: p.ecn,
+                    })
+                    .collect();
+                self.sock.send_many(&msgs).map(|n| {
+                    self.pend.drain(..n);
                 })
-                .collect();
-            self.sock.send_many(&msgs).map(|_| ())
-        } else {
-            let mut r = Ok(());
-            for p in &self.pend {
-                r = flush(
-                    &self.sock,
-                    Some(p.to),
-                    &self.tx[p.start..p.end],
-                    p.seg,
-                    p.ecn,
-                );
-                if r.is_err() {
-                    break;
+            } else {
+                let p = &self.pend[0];
+                let res = self
+                    .sock
+                    .send_burst(p.to, &self.tx[p.start..p.end], p.seg, p.ecn);
+                res.map(|n| {
+                    self.pend[0].start += n;
+                    if self.pend[0].start >= self.pend[0].end {
+                        self.pend.remove(0);
+                    }
+                })
+            };
+            match res {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+                // An unreachable peer is packet loss as far as QUIC is concerned.
+                Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
+                    self.pend.remove(0);
+                }
+                Err(e) => {
+                    self.pend.clear();
+                    return Err(e);
                 }
             }
-            r
-        };
-        self.pend.clear();
-        match res {
-            Ok(()) => Ok(()),
-            // A full socket buffer or an unreachable peer is packet loss as far as QUIC is concerned.
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(()),
-            Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => Ok(()),
-            Err(e) => Err(e),
         }
+        Ok(true)
     }
 }
 
-fn flush(
-    sock: &UdpSocket,
-    dest: Option<SocketAddr>,
-    buf: &[u8],
-    seg: usize,
-    ecn: u8,
-) -> io::Result<()> {
-    let Some(to) = dest else { return Ok(()) };
-    match sock.send_ecn(to, buf, seg, ecn) {
-        Ok(()) => Ok(()),
-        // A full socket buffer or an unreachable peer is packet loss as far as QUIC is concerned.
-        Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => Ok(()),
-        Err(e) => Err(e),
-    }
-}
+#[cfg(test)]
+mod tests;
