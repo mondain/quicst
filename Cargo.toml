@@ -9,14 +9,14 @@ rust-version = "1.91"
 repository = "https://github.com/mondain/quicst"
 
 [workspace.dependencies]
-quicst-wire = { path = "crates/quic-wire", version = "0.4.0" }
-quicst-crypto = { path = "crates/quic-crypto", version = "0.4.0" }
-quicst-recovery = { path = "crates/quic-recovery", version = "0.4.0" }
-quicst-udp = { path = "crates/quic-udp", version = "0.4.0" }
-quicst-proto = { path = "crates/quic-proto", version = "0.4.0" }
-quicst-driver = { path = "crates/quic-driver", version = "0.4.0" }
-quicst-wt = { path = "crates/quic-wt", version = "0.4.0" }
-quicst-capi = { path = "crates/quic-capi", version = "0.4.0" }
+quicst-wire = { path = "crates/quic-wire", version = "0.5.0" }
+quicst-crypto = { path = "crates/quic-crypto", version = "0.5.0" }
+quicst-recovery = { path = "crates/quic-recovery", version = "0.5.0" }
+quicst-udp = { path = "crates/quic-udp", version = "0.5.0" }
+quicst-proto = { path = "crates/quic-proto", version = "0.5.0" }
+quicst-driver = { path = "crates/quic-driver", version = "0.5.0" }
+quicst-wt = { path = "crates/quic-wt", version = "0.5.0" }
+quicst-capi = { path = "crates/quic-capi", version = "0.5.0" }
 # Not published: a path only, so cargo leaves it out of published packages.
 quicst-harness = { path = "crates/quic-harness" }
 

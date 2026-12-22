@@ -1,8 +1,8 @@
 quicst changelog
 ================
 
-Unreleased
-----------
+0.5.0 (2026-12-22)
+------------------
 
 Fixed
   - A path MTU probe that is lost no longer shrinks the congestion window (RFC 9000 section 14.4).

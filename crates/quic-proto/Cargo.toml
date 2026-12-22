@@ -1,6 +1,6 @@
 [package]
 name = "quicst-proto"
-version = "0.4.0"
+version = "0.5.0"
 description = "Sans-I/O QUIC connection state machine built on quicst-wire, quicst-crypto and quicst-recovery."
 edition.workspace = true
 license.workspace = true

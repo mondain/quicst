@@ -221,6 +221,9 @@ fn serve_loop(
     }
 }
 
+/// Most bytes written to one stream before looking at the network again: a full stream buffer.
+const MAX_TURN_BYTES: u64 = 4 << 20;
+
 /// One buffer of zeros every response shares: the stream references it instead of copying it, as a
 /// relay would hand one received object to every subscriber.
 fn shared_zeros() -> &'static quicst_proto::SharedBytes {
@@ -294,8 +297,11 @@ fn serve(
         if !req.got_fin {
             continue;
         }
-        while req.sent < response {
-            let n = ((response - req.sent).min(CHUNK as u64)) as usize;
+        // A closing connection takes and discards any number of bytes, so an endless response (a
+        // timed download the client has ended) would never fill it: write a bounded amount a turn.
+        let turn_end = response.min(req.sent.saturating_add(MAX_TURN_BYTES));
+        while req.sent < turn_end {
+            let n = ((turn_end - req.sent).min(CHUNK as u64)) as usize;
             match c.stream_write_shared(id, shared_zeros(), 0, n) {
                 Ok(0) => break,
                 Ok(k) => {
