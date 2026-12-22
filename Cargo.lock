@@ -550,7 +550,7 @@ dependencies = [
 
 [[package]]
 name = "quicst"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "quicst-driver",
  "quicst-proto",
@@ -560,7 +560,7 @@ dependencies = [
 
 [[package]]
 name = "quicst-capi"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "quicst-driver",
  "quicst-harness",
@@ -573,21 +573,21 @@ dependencies = [
 
 [[package]]
 name = "quicst-clib"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "quicst-capi",
 ]
 
 [[package]]
 name = "quicst-crypto"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "rind",
 ]
 
 [[package]]
 name = "quicst-driver"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "quicst-harness",
  "quicst-proto",
@@ -597,7 +597,7 @@ dependencies = [
 
 [[package]]
 name = "quicst-harness"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "bytes",
  "kio",
@@ -612,7 +612,7 @@ dependencies = [
 
 [[package]]
 name = "quicst-jni"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "jni",
  "quicst-capi",
@@ -620,7 +620,7 @@ dependencies = [
 
 [[package]]
 name = "quicst-perf"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "bytes",
  "kio",
@@ -634,7 +634,7 @@ dependencies = [
 
 [[package]]
 name = "quicst-proto"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "quicst-crypto",
  "quicst-harness",
@@ -647,22 +647,22 @@ dependencies = [
 
 [[package]]
 name = "quicst-recovery"
-version = "0.4.0"
+version = "0.5.0"
 
 [[package]]
 name = "quicst-udp"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "quicst-wire"
-version = "0.4.0"
+version = "0.5.0"
 
 [[package]]
 name = "quicst-wt"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "quicst-harness",
  "quicst-proto",
