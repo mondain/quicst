@@ -140,6 +140,7 @@ mod tests {
             size: 1200,
             ack_eliciting: true,
             in_flight: true,
+            mtu_probe: false,
             cookie: 0,
         }
     }

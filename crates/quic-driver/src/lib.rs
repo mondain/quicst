@@ -285,7 +285,8 @@ impl Driver {
         for h in ep.handles() {
             if let Some(c) = ep.connection(h) {
                 let st = c.stats();
-                lost += st.packets_lost;
+                // A lost MTU probe says nothing about how large a burst the receiver takes.
+                lost += st.packets_lost - st.mtu_probes_lost;
                 sent += st.datagrams_sent;
             }
         }

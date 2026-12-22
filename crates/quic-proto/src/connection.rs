@@ -629,8 +629,10 @@ pub struct Stats {
     pub dropped_packets: u64,
     /// Packets sent.
     pub packets_sent: u64,
-    /// Packets declared lost.
+    /// Packets declared lost, path MTU probes included.
     pub packets_lost: u64,
+    /// Path MTU probes declared lost: the path takes less than their size.
+    pub mtu_probes_lost: u64,
     /// 1-RTT key updates completed, started by either side.
     pub key_updates: u64,
     /// Times the datagram size fell back to the minimum after repeated probe timeouts.
@@ -2347,8 +2349,9 @@ impl Connection {
                 self.pending.retire.insert(seq);
             }
             Rec::MtuProbe(size) => {
-                // The probe did not get through: the path takes less than `size`. Loss
-                // recovery has also treated it as congestion loss; that is a known small cost.
+                // The probe did not get through: the path takes less than `size`. Loss recovery
+                // knows it was a probe and has left the congestion window alone.
+                self.stats.mtu_probes_lost += 1;
                 self.mtu_search.inflight = false;
                 self.mtu_search.failed = true;
                 self.mtu_search.hi = self.mtu_search.hi.min((size as usize).saturating_sub(1));
@@ -3565,6 +3568,8 @@ impl Connection {
             return None;
         }
         let mut recs = RecList::default();
+        // Read before `fill_frames` writes the probe and clears it.
+        let mtu_probe = i == 2 && self.mtu_search.send.is_some();
         let (header_len, payload_len, pn_offset, eliciting, padded) = {
             let mut w = Writer::new(buf);
             let layout = if i < 2 {
@@ -3618,15 +3623,20 @@ impl Connection {
         }
         self.stats.packets_sent += 1;
         let in_flight = eliciting || padded;
-        self.recovery.on_packet_sent(
-            RSpace::ALL[i],
-            pn,
-            now,
-            total as u32,
-            eliciting,
-            in_flight,
-            i as u64,
-        );
+        if mtu_probe {
+            self.recovery
+                .on_mtu_probe_sent(RSpace::ALL[i], pn, now, total as u32, i as u64);
+        } else {
+            self.recovery.on_packet_sent(
+                RSpace::ALL[i],
+                pn,
+                now,
+                total as u32,
+                eliciting,
+                in_flight,
+                i as u64,
+            );
+        }
         if i == 2 && self.ecn.marking && eliciting {
             self.ecn.marked.insert(pn);
             self.ecn.sent += 1;

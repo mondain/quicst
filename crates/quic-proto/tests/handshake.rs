@@ -270,6 +270,8 @@ fn mtu_after_transfer(link_limit: Option<usize>, ceiling: usize) -> (usize, usiz
     });
     assert!(ok, "transfer stalled at {got} bytes");
     assert_eq!(got, payload.len());
+    // The transfer can finish before the search has.
+    net.run_until(Duration::from_secs(2), |_| false);
     (
         net.client.max_datagram_size(),
         net.server.as_ref().unwrap().max_datagram_size(),
@@ -289,6 +291,45 @@ fn the_datagram_size_settles_just_under_a_path_limit() {
     let (c, s) = mtu_after_transfer(Some(1350), 1452);
     assert!((1334..=1350).contains(&c), "client settled at {c}");
     assert!((1334..=1350).contains(&s), "server settled at {s}");
+}
+
+/// Probes lost to a smaller path MTU are not congestion (RFC 9000 section 14.4): the transfer
+/// takes no longer than one that never probes.
+#[test]
+fn lost_mtu_probes_do_not_slow_a_transfer() {
+    let time = |ceiling: usize| {
+        let mut c = Config::default();
+        c.max_mtu = ceiling;
+        let mut net = Net::with_config(c.clone(), c);
+        net.link_mtu = 1380;
+        assert!(net.run_until(Duration::from_secs(5), |n| connected(n)));
+        let id = net.client.open_stream(Dir::Uni).unwrap();
+        let payload = vec![7u8; 5_000_000];
+        let (start, mut written, mut got) = (net.now, 0, 0);
+        let mut buf = vec![0u8; 65536];
+        assert!(net.run_until(Duration::from_secs(60), |n| {
+            written += n.client.stream_write(id, &payload[written..]).unwrap();
+            let s = n.server.as_mut().unwrap();
+            while let Ok((k, _)) = s.stream_read(id, &mut buf) {
+                if k == 0 {
+                    break;
+                }
+                got += k;
+            }
+            got == payload.len()
+        }));
+        (
+            net.now.saturating_since(start),
+            net.client.stats().mtu_probes_lost,
+        )
+    };
+    let (probing, lost) = time(1452);
+    let (fixed, none) = time(1200);
+    assert!(lost >= 1 && none == 0, "{lost} and {none} probes lost");
+    assert!(
+        probing < fixed * 3 / 2,
+        "{probing:?} with probing, {fixed:?} without"
+    );
 }
 
 /// A path that only carries the 1200-byte minimum is left alone.
