@@ -2,8 +2,8 @@ quicst versioning and release policy
 ====================================
 
 Status: in use since 0.1.0. quicst is 0.x and unaudited. What is "released" is a tag, the native
-libraries built from it, and the C header that goes with them. The library crates are ready for
-crates.io but have not been published there yet (section 9).
+libraries built from it, and the C header that goes with them. The library crates are on crates.io
+since 0.5.0 (section 9).
 
 1. What is versioned
 
@@ -133,7 +133,7 @@ quicst-wt and quicst-capi. Not published: quicst-clib (builds libquicst from qui
 quicst-jni, quicst-harness, quicst-perf. Directory
 names under crates/ keep the quic- prefix.
 
-0.3.0 was tagged before the crates were renamed, so the first version on crates.io is a later one.
+0.5.0 (2026-12-22) is the first version there; 0.1.0 to 0.4.0 exist only as tags.
 A published version can never be replaced or removed, only yanked, so publish last, from a clean
 checkout of the tag, after the gate and the native libraries have passed.
 
@@ -142,12 +142,12 @@ checkout of the tag, after the gate and the native libraries have passed.
 
 Cargo orders them by dependency. --dry-run does everything but the upload.
 
-  - The first publish of each name needs a crates.io API token (cargo login). crates.io limits how
-    fast new names can be created (a burst of 5 at the time of writing), so the first release
-    may stop part way; run the command again with the crates that are left.
-  - After the first publish, set up trusted publishing for each crate on crates.io and delete the
-    token.
-  - From the second release on, run cargo semver-checks (cargo install cargo-semver-checks)
+  - The first publish of a new name needs a crates.io API token (cargo login, in a terminal that can
+    take the pasted token). crates.io limits how fast new names can be created: 0.5.0 got 5 at once,
+    then one every 10 minutes. The error says when to go on; run the command again with the crates
+    that are left.
+  - To do: set up trusted publishing for each crate on crates.io, then revoke the token.
+  - From the next release on, run cargo semver-checks (cargo install cargo-semver-checks)
     against the published version before choosing between PATCH and MINOR.
 
 The published packages leave out tests/, which use the unpublished quicst-harness; run tests from

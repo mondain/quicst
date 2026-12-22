@@ -101,7 +101,7 @@ F. Later
  [x] F3 Scratchpad cleaned (464 MB of logs, backups, dep tests, old build trees). Kept for verification: pq/ (picoquicdemo), mq2/ (msquic secnetperf), moq5-quicst/ (moq5 test build).
  Out of scope for now: WebTransport/HTTP3, qlog
 
-H. Publishing to crates.io (surveyed 2026-12-14 at v0.3.0; nothing is published yet)
+H. Publishing to crates.io (surveyed 2026-12-14 at v0.3.0; first published 2026-12-22 at v0.5.0)
  tools/package-check.sh packages and builds the nine library crates: quicst, wire, crypto,
  recovery, udp, proto, driver, wt and the C API.
 
@@ -116,7 +116,8 @@ H. Publishing to crates.io (surveyed 2026-12-14 at v0.3.0; nothing is published 
 [x] H8 Private vulnerability reporting on GitHub, which SECURITY.md points to (enabled 2026-12-14).
 [x] H9 The packages leave out tests/ (they use the unpublished harness); tests run from the repository.
 [x] H10 RELEASING.txt section 9 (order, token, what cannot be undone); tools/package-check.sh in CI and in the release gate; cargo audit in CI and in the gate.
-[ ] H11 First publish (9 crates): needs a crates.io token and approval. Then set up trusted publishing, and run cargo semver-checks from the second release on.
+[x] H11 First publish: all 9 crates at 0.5.0 on 2026-12-22, from the tag; a new project with quicst and the wt feature builds from crates.io.
+[ ] H12 Set up trusted publishing for each crate and revoke the token; run cargo semver-checks from the next release on.
  The renames change crate names and imports, so this is a MINOR release (0.4.0). The C library, header
  and libquicst_jni are unaffected.
 
