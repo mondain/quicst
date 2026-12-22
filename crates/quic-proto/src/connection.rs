@@ -213,12 +213,13 @@ enum State {
     Closed,
 }
 
-/// A fast hasher for keys we choose ourselves (packet numbers): the std one is SipHash, built to
-/// resist chosen keys, and showed up as several percent of a bulk sender's time.
+/// A fast hasher for keys we count up ourselves (connection handles): the std one is SipHash,
+/// built to resist chosen keys, and showed up as several percent of a bulk transfer. Not for keys
+/// a peer can choose, such as connection IDs.
 #[derive(Default, Clone, Copy)]
-struct PnHasher(u64);
+pub(crate) struct CountHasher(u64);
 
-impl std::hash::Hasher for PnHasher {
+impl std::hash::Hasher for CountHasher {
     fn write(&mut self, bytes: &[u8]) {
         for b in bytes {
             self.write_u64(u64::from(*b));
@@ -232,7 +233,7 @@ impl std::hash::Hasher for PnHasher {
     }
 }
 
-type PnBuild = std::hash::BuildHasherDefault<PnHasher>;
+pub(crate) type CountBuild = std::hash::BuildHasherDefault<CountHasher>;
 
 /// The records of one sent packet: the first few inline (almost every packet has one to three),
 /// the rest on the heap, so a sender does not allocate per packet.
@@ -240,6 +241,8 @@ type PnBuild = std::hash::BuildHasherDefault<PnHasher>;
 struct RecList {
     inline: [Option<Rec>; 3],
     n: u8,
+    /// Sent with ECT(0) and not yet counted as acknowledged or lost.
+    marked: bool,
     more: Vec<Rec>,
 }
 
@@ -305,6 +308,14 @@ impl SentFrames {
             r.base += 1;
         }
         out
+    }
+
+    /// Take the ECN mark of a 1-RTT packet, if it has one.
+    fn take_mark(&mut self, pn: u64) -> bool {
+        let r = &mut self.spaces[2];
+        pn.checked_sub(r.base)
+            .and_then(|i| r.slots.get_mut(i as usize)?.as_mut())
+            .is_some_and(|l| std::mem::take(&mut l.marked))
     }
 
     fn clear_space(&mut self, space: usize) {
@@ -423,8 +434,6 @@ pub enum EcnStatus {
 #[derive(Debug)]
 struct EcnState {
     status: EcnStatus,
-    /// Eliciting 1-RTT packets we marked that are neither acked nor lost yet.
-    marked: std::collections::HashSet<u64, PnBuild>,
     sent: u64,
     acked: u64,
     lost: u64,
@@ -546,33 +555,60 @@ pub const DEFAULT_STREAM_PRIORITY: u32 = 1 << 31;
 /// streams with equal keys take turns.
 #[derive(Default)]
 struct SendQueue {
+    /// The bucket served last, kept (even empty) so a stream that stays busy costs no allocation.
+    /// Its key is never in `buckets`.
+    cur: (u32, VecDeque<u64>),
     buckets: BTreeMap<u32, VecDeque<u64>>,
     len: usize,
 }
 
 impl SendQueue {
+    fn bucket(&mut self, prio: u32) -> &mut VecDeque<u64> {
+        if self.cur.0 != prio {
+            if !self.cur.1.is_empty() {
+                return self.buckets.entry(prio).or_default();
+            }
+            self.cur.0 = prio;
+            if let Some(b) = self.buckets.remove(&prio) {
+                self.cur.1 = b;
+            }
+        }
+        &mut self.cur.1
+    }
+
     fn push_back(&mut self, prio: u32, id: u64) {
-        self.buckets.entry(prio).or_default().push_back(id);
+        self.bucket(prio).push_back(id);
         self.len += 1;
     }
 
     fn push_front(&mut self, prio: u32, id: u64) {
-        self.buckets.entry(prio).or_default().push_front(id);
+        self.bucket(prio).push_front(id);
         self.len += 1;
     }
 
     fn pop_front(&mut self) -> Option<(u32, u64)> {
-        let mut e = self.buckets.first_entry()?;
-        let prio = *e.key();
-        let id = e.get_mut().pop_front()?;
-        if e.get().is_empty() {
-            e.remove();
+        if let Some((&p, _)) = self.buckets.first_key_value()
+            && (self.cur.1.is_empty() || p < self.cur.0)
+        {
+            let next = self.buckets.remove(&p)?;
+            let (old, q) = std::mem::replace(&mut self.cur, (p, next));
+            if !q.is_empty() {
+                self.buckets.insert(old, q);
+            }
         }
+        let id = self.cur.1.pop_front()?;
         self.len -= 1;
-        Some((prio, id))
+        Some((self.cur.0, id))
     }
 
     fn remove(&mut self, prio: u32, id: u64) {
+        if self.cur.0 == prio {
+            if let Some(i) = self.cur.1.iter().position(|x| *x == id) {
+                self.cur.1.remove(i);
+                self.len -= 1;
+            }
+            return;
+        }
         if let Some(b) = self.buckets.get_mut(&prio) {
             if let Some(i) = b.iter().position(|x| *x == id) {
                 b.remove(i);
@@ -585,7 +621,11 @@ impl SendQueue {
     }
 
     fn iter(&self) -> impl Iterator<Item = u64> + '_ {
-        self.buckets.values().flatten().copied()
+        self.cur
+            .1
+            .iter()
+            .chain(self.buckets.values().flatten())
+            .copied()
     }
 }
 
@@ -629,8 +669,10 @@ pub struct Stats {
     pub dropped_packets: u64,
     /// Packets sent.
     pub packets_sent: u64,
-    /// Packets declared lost.
+    /// Packets declared lost, path MTU probes included.
     pub packets_lost: u64,
+    /// Path MTU probes declared lost: the path takes less than their size.
+    pub mtu_probes_lost: u64,
     /// 1-RTT key updates completed, started by either side.
     pub key_updates: u64,
     /// Times the datagram size fell back to the minimum after repeated probe timeouts.
@@ -659,6 +701,12 @@ struct PathProbe {
     resend_at: Instant,
     recv: u64,
     sent: u64,
+    /// A challenge went out in a datagram under 1200 bytes, for want of amplification budget: an
+    /// answer proves the address but not that the path carries what QUIC needs.
+    small: bool,
+    /// The address is proven already; this is the second, full-size validation that `small`
+    /// calls for (RFC 9000 section 8.2.3).
+    size_only: bool,
 }
 
 /// A QUIC connection. Feed it datagrams and time; collect datagrams and events.
@@ -705,7 +753,10 @@ pub struct Connection {
     prev_addr: Option<SocketAddr>,
     path_probe: Option<PathProbe>,
     /// Answer a PATH_CHALLENGE that came from an address that is not our path, alone and there.
-    probe_reply: Option<([u8; 8], SocketAddr)>,
+    /// With the size of the datagram it came in, which bounds the answer.
+    probe_reply: Option<([u8; 8], SocketAddr, usize)>,
+    /// Size of the datagram being processed.
+    cur_len: usize,
     reply_only: bool,
     tx_dest: Option<SocketAddr>,
     peer_cid_set: bool,
@@ -942,6 +993,7 @@ impl Connection {
             prev_addr: None,
             path_probe: None,
             probe_reply: None,
+            cur_len: 0,
             reply_only: false,
             tx_dest: None,
             peer_cid_set: false,
@@ -995,7 +1047,6 @@ impl Connection {
                 } else {
                     EcnStatus::Off
                 },
-                marked: Default::default(),
                 sent: 0,
                 acked: 0,
                 lost: 0,
@@ -1168,6 +1219,7 @@ impl Connection {
         }
         self.stats.datagrams_recv += 1;
         self.bytes_recv += data.len() as u64;
+        self.cur_len = data.len();
         if self.cur_from.is_some()
             && self.cur_from == self.peer_addr
             && let Some(p) = self.path_probe.as_mut()
@@ -1690,16 +1742,22 @@ impl Connection {
             Frame::PathChallenge(d) => match (self.cur_from, self.peer_addr) {
                 (Some(from), Some(path)) if from != path => {
                     // Probing from another address: answer there, not on our path.
-                    self.probe_reply = Some((d, from));
+                    self.probe_reply = Some((d, from, self.cur_len));
                 }
                 _ => self.pending.path_response = Some(d),
             },
             Frame::PathResponse(d) => {
                 let on_path = self.cur_from.is_none() || self.cur_from == self.peer_addr;
-                if on_path && self.path_probe.as_ref().is_some_and(|p| p.challenge == d) {
-                    self.path_probe = None;
+                if on_path && let Some(p) = self.path_probe.take_if(|p| p.challenge == d) {
                     self.prev_addr = None;
                     self.fallback_addr = None;
+                    if p.small {
+                        // The address is good and the budget lifted: now check the size.
+                        self.start_path_probe(now, 0);
+                        if let Some(p) = self.path_probe.as_mut() {
+                            p.size_only = true;
+                        }
+                    }
                 }
             }
             Frame::ConnectionClose(c) => {
@@ -2241,7 +2299,7 @@ impl Connection {
         }
         self.stats.packets_lost += lost.len() as u64;
         for p in &lost {
-            if p.cookie == 2 && self.ecn.marked.remove(&p.pn) {
+            if p.cookie == 2 && self.sent_frames.take_mark(p.pn) {
                 self.ecn.lost += 1;
             }
         }
@@ -2347,8 +2405,9 @@ impl Connection {
                 self.pending.retire.insert(seq);
             }
             Rec::MtuProbe(size) => {
-                // The probe did not get through: the path takes less than `size`. Loss
-                // recovery has also treated it as congestion loss; that is a known small cost.
+                // The probe did not get through: the path takes less than `size`. Loss recovery
+                // knows it was a probe and has left the congestion window alone.
+                self.stats.mtu_probes_lost += 1;
                 self.mtu_search.inflight = false;
                 self.mtu_search.failed = true;
                 self.mtu_search.hi = self.mtu_search.hi.min((size as usize).saturating_sub(1));
@@ -2640,13 +2699,15 @@ impl Connection {
             resend_at: now + pto,
             recv,
             sent: 0,
+            small: false,
+            size_only: false,
         });
         self.pending.challenge = Some(challenge);
     }
 
     /// The newest non-probing packet came from a new address: follow it, but check it.
     fn on_path_change(&mut self, now: Instant, from: SocketAddr, recv: usize) {
-        if self.path_probe.is_none() {
+        if self.path_probe.as_ref().is_none_or(|p| p.size_only) {
             self.prev_addr = self.peer_addr;
         }
         // A port change alone is most likely a NAT rebinding on the same route; a different
@@ -3143,7 +3204,7 @@ impl Connection {
     /// Answer a PATH_CHALLENGE that arrived from an address other than our path, in a packet of
     /// its own sent back there (RFC 9000 section 8.2.2).
     fn try_path_reply(&mut self, now: Instant, buf: &mut [u8]) -> Option<usize> {
-        let (d, to) = self.probe_reply?;
+        let (d, to, len) = self.probe_reply?;
         if self.state != State::Established || self.spaces[2].send.is_none() {
             self.probe_reply = None;
             return None;
@@ -3151,12 +3212,24 @@ impl Connection {
         self.probe_reply = None;
         self.pending.path_response = Some(d);
         self.reply_only = true;
-        let size = self.mtu.min(buf.len());
-        let n = self.write_packet(2, &mut buf[..size], now, None);
+        // The connection may have moved to that address since: then its budget counts.
+        let on_path = self.peer_addr == Some(to);
+        let budget = if on_path {
+            self.amplification_budget()
+        } else {
+            3 * len
+        };
+        let size = self.mtu.min(buf.len()).min(budget);
+        let pad = (size >= MIN_INITIAL).then_some(MIN_INITIAL);
+        let n = self.write_packet(2, &mut buf[..size], now, pad);
         self.reply_only = false;
         let n = n?;
         self.tx_dest = Some(to);
-        self.bytes_sent += n as u64;
+        if on_path {
+            self.note_sent(n);
+        } else {
+            self.bytes_sent += n as u64;
+        }
         self.stats.datagrams_sent += 1;
         Some(n)
     }
@@ -3268,7 +3341,7 @@ impl Connection {
             .recovery
             .acked()
             .iter()
-            .filter(|p| self.ecn.marked.remove(&p.pn))
+            .filter(|p| self.sent_frames.take_mark(p.pn))
             .count() as u64;
         self.ecn.acked += newly;
         let Some(c) = c else {
@@ -3370,7 +3443,9 @@ impl Connection {
             return None;
         }
         let size = self.next_probe_size()?;
-        if buf.len() < size || self.recovery.available() < size as u64 {
+        if buf.len().min(self.amplification_budget()) < size
+            || self.recovery.available() < size as u64
+        {
             return None;
         }
         self.mtu_search.send = Some(size);
@@ -3462,20 +3537,28 @@ impl Connection {
             return Some(n);
         }
         self.ecn.tx = ecn::NOT_ECT;
-        let plan: Vec<usize> = (0..3).filter(|&i| self.wants_to_send(i, now)).collect();
+        let mut levels = [0usize; 3];
+        let mut n_levels = 0;
+        for i in 0..3 {
+            if self.wants_to_send(i, now) {
+                levels[n_levels] = i;
+                n_levels += 1;
+            }
+        }
+        let plan = &levels[..n_levels];
         if plan.is_empty()
             && let Some(n) = self.try_zero_rtt(now, buf)
         {
             return Some(n);
         }
         self.ecn.marking =
-            plan == [2] && matches!(self.ecn.status, EcnStatus::Testing | EcnStatus::Capable);
+            *plan == [2] && matches!(self.ecn.status, EcnStatus::Testing | EcnStatus::Capable);
         if plan.is_empty() {
             self.pacer_wake = None;
             return None;
         }
         // Pace ordinary 1-RTT sending. ACKs, probes, handshake data and close are never held.
-        let paced = plan == [2]
+        let paced = *plan == [2]
             && self.state == State::Established
             && self.spaces[2].probe == 0
             && !self.spaces[2].ack_due(now);
@@ -3491,7 +3574,15 @@ impl Connection {
         let initial_elicits = plan.contains(&0)
             && (self.spaces[0].crypto_tx.has_pending(u64::MAX) || self.spaces[0].probe > 0)
             && self.state != State::Closing;
-        let target = if initial_elicits {
+        // So must one with a PATH_CHALLENGE or PATH_RESPONSE, unless the amplification limit is in
+        // the way (RFC 9000 sections 8.2.1 and 8.2.2): then it goes as small as it is, which
+        // leaves the budget to other frames.
+        let challenging = self.pending.challenge.is_some();
+        let path_frames = plan.contains(&2)
+            && (challenging || self.pending.path_response.is_some())
+            && (self.can_send_eliciting() || self.spaces[2].probe > 0)
+            && self.state != State::Closing;
+        let target = if initial_elicits || (path_frames && limit >= MIN_INITIAL) {
             Some(MIN_INITIAL.min(limit))
         } else {
             None
@@ -3510,6 +3601,13 @@ impl Connection {
         }
         if off == 0 {
             return None;
+        }
+        if challenging
+            && self.pending.challenge.is_none()
+            && off < MIN_INITIAL
+            && let Some(p) = self.path_probe.as_mut()
+        {
+            p.small = true;
         }
         if self.ecn.marking {
             self.ecn.tx = ecn::ECT0;
@@ -3565,6 +3663,8 @@ impl Connection {
             return None;
         }
         let mut recs = RecList::default();
+        // Read before `fill_frames` writes the probe and clears it.
+        let mtu_probe = i == 2 && self.mtu_search.send.is_some();
         let (header_len, payload_len, pn_offset, eliciting, padded) = {
             let mut w = Writer::new(buf);
             let layout = if i < 2 {
@@ -3618,17 +3718,22 @@ impl Connection {
         }
         self.stats.packets_sent += 1;
         let in_flight = eliciting || padded;
-        self.recovery.on_packet_sent(
-            RSpace::ALL[i],
-            pn,
-            now,
-            total as u32,
-            eliciting,
-            in_flight,
-            i as u64,
-        );
+        if mtu_probe {
+            self.recovery
+                .on_mtu_probe_sent(RSpace::ALL[i], pn, now, total as u32, i as u64);
+        } else {
+            self.recovery.on_packet_sent(
+                RSpace::ALL[i],
+                pn,
+                now,
+                total as u32,
+                eliciting,
+                in_flight,
+                i as u64,
+            );
+        }
         if i == 2 && self.ecn.marking && eliciting {
-            self.ecn.marked.insert(pn);
+            recs.marked = true;
             self.ecn.sent += 1;
         }
         if eliciting {
@@ -4190,5 +4295,56 @@ mod tests {
             reset_token(&[0x11; 32], &[1, 2, 3, 4, 5, 6, 7, 8]),
             0x250a8578172bf9cdcfe1d3eccd2fab1a_u128.to_be_bytes()
         );
+    }
+
+    /// The queue against the plain map of buckets it stands for, over a long run of mixed calls.
+    #[test]
+    fn the_send_queue_orders_like_a_map_of_buckets() {
+        let mut q = SendQueue::default();
+        let mut model: BTreeMap<u32, VecDeque<u64>> = BTreeMap::new();
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = 0u64;
+        for _ in 0..50_000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let prio = (x >> 8) as u32 % 4;
+            match x % 7 {
+                0 | 1 => {
+                    q.push_back(prio, next);
+                    model.entry(prio).or_default().push_back(next);
+                    next += 1;
+                }
+                2 => {
+                    q.push_front(prio, next);
+                    model.entry(prio).or_default().push_front(next);
+                    next += 1;
+                }
+                3 => {
+                    // Half the time an entry that exists, otherwise one that does not.
+                    let id = match model.get(&prio).and_then(|b| b.back()) {
+                        Some(&id) if x & 0x10000 != 0 => id,
+                        _ => u64::MAX,
+                    };
+                    q.remove(prio, id);
+                    if let Some(b) = model.get_mut(&prio) {
+                        b.retain(|v| *v != id);
+                    }
+                }
+                _ => {
+                    let want = model
+                        .iter_mut()
+                        .find_map(|(p, b)| b.pop_front().map(|id| (*p, id)));
+                    assert_eq!(q.pop_front(), want);
+                }
+            }
+            model.retain(|_, b| !b.is_empty());
+            let mut have: Vec<u64> = q.iter().collect();
+            let mut want: Vec<u64> = model.values().flatten().copied().collect();
+            assert_eq!(q.len, want.len());
+            have.sort_unstable();
+            want.sort_unstable();
+            assert_eq!(have, want);
+        }
     }
 }

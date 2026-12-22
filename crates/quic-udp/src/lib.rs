@@ -200,6 +200,19 @@ impl UdpSocket {
         self.inner.send(to, buf, segment, ecn)
     }
 
+    /// Like [`UdpSocket::send_ecn`], for callers that keep what did not fit. Returns how many bytes
+    /// from the start of `buf` were handed to the kernel (a whole number of datagrams); fewer
+    /// than `buf.len()` means the send buffer filled part way. `WouldBlock` if nothing was sent.
+    pub fn send_burst(
+        &self,
+        to: SocketAddr,
+        buf: &[u8],
+        segment: usize,
+        ecn: u8,
+    ) -> io::Result<usize> {
+        self.inner.send_burst(to, buf, segment, ecn)
+    }
+
     /// Send several messages, each possibly a GSO burst and each to its own peer, with one
     /// `sendmmsg` per 32 of them on Linux (one send each elsewhere). Returns how many leading
     /// messages were handed over; fewer than `msgs.len()` means the send buffer is full. A
@@ -217,7 +230,16 @@ impl UdpSocket {
     /// Block until the socket is readable, a [`Waker`] fires or `timeout` passes. Returns true
     /// if something happened (the caller then checks; `recv` may still say `WouldBlock`).
     pub fn wait_readable(&self, timeout: Option<std::time::Duration>) -> io::Result<bool> {
-        self.inner.wait_readable(timeout)
+        self.inner.wait(timeout, false)
+    }
+
+    /// Like [`UdpSocket::wait_readable`], and also return when the socket can take more to send:
+    /// for a caller holding datagrams that a send refused with `WouldBlock`.
+    pub fn wait_readable_or_writable(
+        &self,
+        timeout: Option<std::time::Duration>,
+    ) -> io::Result<bool> {
+        self.inner.wait(timeout, true)
     }
 }
 

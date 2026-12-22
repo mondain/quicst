@@ -236,3 +236,23 @@ fn history_storage_is_trimmed_as_packets_resolve() {
     }
     assert_eq!(r.bytes_in_flight(), 0);
 }
+
+#[test]
+fn a_lost_mtu_probe_leaves_the_window_alone_and_a_lost_packet_does_not() {
+    for probe in [true, false] {
+        let mut r = rec(true);
+        let before = r.window();
+        if probe {
+            r.on_mtu_probe_sent(Space::Application, 0, t(0), 1452, 0);
+        } else {
+            r.on_packet_sent(Space::Application, 0, t(0), 1452, true, true, 0);
+        }
+        for pn in 1..5 {
+            send(&mut r, Space::Application, pn, 1);
+        }
+        r.on_ack_received(Space::Application, [(1, 4)], ms(0), false, t(50));
+        assert_eq!(r.lost().iter().map(|p| p.pn).collect::<Vec<_>>(), [0]);
+        assert_eq!(r.bytes_in_flight(), 0, "lost either way");
+        assert_eq!(r.window() < before, !probe, "probe={probe}");
+    }
+}

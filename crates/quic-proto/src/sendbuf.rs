@@ -335,26 +335,39 @@ impl SendBuf {
 
     pub fn on_acked(&mut self, offset: u64, len: usize, fin: bool) {
         let end = offset + len as u64;
-        self.acked.insert(offset, end);
+        if !fin && offset <= self.base && self.acked.is_empty() && self.retransmit.is_empty() {
+            // The usual case: the acknowledged prefix grows and nothing else is recorded.
+            self.release_to(end);
+            return;
+        }
+        // Bytes below `base` are released already. Recording them again would leave a range at the
+        // front that never reaches `base`, and nothing after it would be released.
+        self.acked.insert(offset.max(self.base), end);
         self.retransmit.remove(offset, end);
         if fin {
             self.fin_acked = true;
             self.fin_lost = false;
         }
-        // Release the contiguous acknowledged prefix.
         if let Some(&(s, e)) = self.acked.as_slice().first()
             && s <= self.base
-            && e > self.base
         {
-            match &mut self.segs {
-                Some(l) => l.release(e),
-                None => {
-                    self.data.drain(..(e - self.base) as usize);
-                }
-            }
-            self.base = e;
+            self.release_to(e);
             self.acked.remove(0, e);
         }
+    }
+
+    /// Let go of the acknowledged bytes below `end`.
+    fn release_to(&mut self, end: u64) {
+        if end <= self.base {
+            return;
+        }
+        match &mut self.segs {
+            Some(l) => l.release(end),
+            None => {
+                self.data.drain(..(end - self.base) as usize);
+            }
+        }
+        self.base = end;
     }
 
     pub fn on_lost(&mut self, offset: u64, len: usize, fin: bool) {
@@ -587,5 +600,19 @@ mod tests {
         b.on_lost(1, 0, true);
         let (c, _) = take(&mut b, 10, 0).unwrap();
         assert_eq!((c.offset, c.len, c.fin), (1, 0, true));
+    }
+
+    /// Two copies of the same bytes can both be acknowledged. The later acknowledgement, for
+    /// bytes already released, must not keep the buffer from releasing what follows.
+    #[test]
+    fn a_repeated_ack_does_not_stop_the_release() {
+        let mut b = SendBuf::default();
+        b.write(&[1; 5000]);
+        while b.next_chunk(1000, u64::MAX).is_some() {}
+        b.on_acked(0, 3000, false);
+        b.on_acked(0, 1000, false);
+        b.on_acked(3000, 1000, false);
+        b.on_acked(4000, 1000, false);
+        assert_eq!(b.base, 5000, "acked: {:?}", b.acked);
     }
 }

@@ -49,6 +49,13 @@ impl RangeSet {
     }
 
     pub fn insert_one(&mut self, x: u64) {
+        // The usual case, packets arriving in order: the last range grows.
+        if let Some(l) = self.v.last_mut()
+            && l.1 == x
+        {
+            l.1 = x + 1;
+            return;
+        }
         self.insert(x, x + 1);
     }
 
@@ -168,6 +175,16 @@ mod tests {
                 assert!(w[0].1 < w[1].0);
             }
             assert!(r.as_slice().iter().all(|(s, e)| s < e));
+        }
+    }
+
+    #[test]
+    fn inserting_one_equals_inserting_its_range() {
+        let (mut a, mut b) = (RangeSet::default(), RangeSet::default());
+        for x in [3, 4, 5, 9, 10, 7, 6, 8, 11, 11, 3, 20, 0] {
+            a.insert_one(x);
+            b.insert(x, x + 1);
+            assert_eq!(a.as_slice(), b.as_slice(), "after {x}");
         }
     }
 }

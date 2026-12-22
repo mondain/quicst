@@ -1,6 +1,30 @@
 quicst changelog
 ================
 
+Unreleased
+----------
+
+Fixed
+  - A path MTU probe that is lost no longer shrinks the congestion window (RFC 9000 section 14.4).
+    On a path that takes less than max_mtu it ended slow start: 5 MB over a 1380-byte, 40 ms path
+    took 3.4 s in simulation and now takes 0.6 s.
+  - The UDP driver (Rust, qs_poll and JNI) keeps datagrams that a full socket buffer refuses and
+    sends them when there is room. It dropped them, up to 64 at a time, which the engine then saw as
+    loss. 40 MB over a 200 Mbit/s link with the stock Linux send buffer lost 417 to 742 packets
+    before and none now.
+  - PATH_CHALLENGE and PATH_RESPONSE travel in 1200-byte datagrams when the anti-amplification limit
+    allows, and a path first checked with a smaller one is checked again at full size (RFC 9000
+    section 8.2). Answers to a challenge from another address and MTU probes now respect that limit.
+  - A second acknowledgement of the same bytes no longer stops a send buffer from being released.
+
+Changed
+  - Less server CPU: about 10% for bulk sending and 5% for small requests.
+
+Added
+  - quicst-recovery: Recovery::on_mtu_probe_sent and SentPacket::mtu_probe (breaks code that builds a
+    SentPacket by hand). quicst-udp: UdpSocket::send_burst and wait_readable_or_writable.
+    quicst-proto: Stats::mtu_probes_lost.
+
 0.4.0 (2026-12-14)
 ------------------
 

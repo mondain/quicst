@@ -30,6 +30,9 @@ pub struct SentPacket {
     pub ack_eliciting: bool,
     /// Counts against the congestion window (ack-eliciting or contains PADDING).
     pub in_flight: bool,
+    /// A path MTU probe: losing it says the path takes less than its size, not that the path is
+    /// congested (RFC 9000 section 14.4).
+    pub mtu_probe: bool,
     /// Opaque value for the caller, for example a handle to the frames it carried.
     pub cookie: u64,
 }

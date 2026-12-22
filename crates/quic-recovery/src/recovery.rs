@@ -178,15 +178,54 @@ impl<C: Controller> Recovery<C> {
         in_flight: bool,
         cookie: u64,
     ) {
-        let s = &mut self.spaces[space as usize];
-        s.push(SentPacket {
-            pn,
+        self.record_sent(
+            space,
+            SentPacket {
+                pn,
+                time_sent: now,
+                size,
+                ack_eliciting,
+                in_flight,
+                mtu_probe: false,
+                cookie,
+            },
+        );
+    }
+
+    /// Record a path MTU probe that was just sent. It is tracked like any ack-eliciting packet,
+    /// but its loss is no sign of congestion (RFC 9000 section 14.4) and leaves the window alone.
+    pub fn on_mtu_probe_sent(
+        &mut self,
+        space: Space,
+        pn: u64,
+        now: Instant,
+        size: u32,
+        cookie: u64,
+    ) {
+        self.record_sent(
+            space,
+            SentPacket {
+                pn,
+                time_sent: now,
+                size,
+                ack_eliciting: true,
+                in_flight: true,
+                mtu_probe: true,
+                cookie,
+            },
+        );
+    }
+
+    fn record_sent(&mut self, space: Space, pkt: SentPacket) {
+        let SentPacket {
             time_sent: now,
             size,
             ack_eliciting,
             in_flight,
-            cookie,
-        });
+            ..
+        } = pkt;
+        let s = &mut self.spaces[space as usize];
+        s.push(pkt);
         if in_flight {
             self.bytes_in_flight += u64::from(size);
             self.cc.on_sent(now, size);
@@ -431,9 +470,12 @@ impl<C: Controller> Recovery<C> {
                 }
                 if e.pkt.in_flight {
                     self.bytes_in_flight -= u64::from(e.pkt.size);
-                    newest_lost_in_flight = Some(
-                        newest_lost_in_flight.map_or(e.pkt.time_sent, |t| t.max(e.pkt.time_sent)),
-                    );
+                    if !e.pkt.mtu_probe {
+                        newest_lost_in_flight = Some(
+                            newest_lost_in_flight
+                                .map_or(e.pkt.time_sent, |t| t.max(e.pkt.time_sent)),
+                        );
+                    }
                 }
                 min_new_pn = min_new_pn.min(e.pkt.pn);
                 self.lost.push(e.pkt);
@@ -462,7 +504,7 @@ impl<C: Controller> Recovery<C> {
         for e in &self.spaces[si].entries {
             match e.state {
                 State::Acked => run_start = None,
-                State::Lost if e.pkt.ack_eliciting => {
+                State::Lost if e.pkt.ack_eliciting && !e.pkt.mtu_probe => {
                     let start = *run_start.get_or_insert(e.pkt.time_sent);
                     if e.pkt.pn >= min_new_pn && e.pkt.time_sent.saturating_since(start) >= duration
                     {
