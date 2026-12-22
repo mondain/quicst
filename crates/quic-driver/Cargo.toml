@@ -10,7 +10,7 @@ readme = "README.md"
 keywords = ["quic", "udp", "network", "moq"]
 categories = ["network-programming"]
 # Tests use the unpublished harness, so they are left out of the package.
-exclude = ["tests/"]
+exclude = ["tests/", "src/tests.rs"]
 
 [dependencies]
 quicst-proto = { workspace = true }

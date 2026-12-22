@@ -4,7 +4,7 @@
 
 The engine starts at 1200-byte datagrams and, once the handshake is confirmed, probes (RFC 8899 style): a PING padded to the largest size worth trying (our configured `max_mtu`, default 1452, capped by the peer's `max_udp_payload_size`). Acknowledged: that becomes the datagram size. Lost: bisect between the known-good size and the failed size, stopping when within 16 bytes. A too-large datagram that the kernel refuses (`EMSGSIZE`) is treated as a drop. Probes carry only PING and padding, so a lost probe needs no retransmission. Tests (virtual network with a link MTU): `the_datagram_size_grows_to_the_ceiling_on_a_clear_path`, `the_datagram_size_settles_just_under_a_path_limit` (1350-byte link settles within 1334 to 1350), `a_minimum_size_path_stays_at_1200`, `probing_can_be_disabled`; the first two fail with probing disabled.
 
-Known limits: a probe lost to ordinary congestion is read as an MTU limit and is not retried; the lost probe is also counted by loss recovery as congestion loss (small cwnd cost); there is no black-hole detection (a path whose MTU later shrinks is not noticed); the search never raises `hi` again after a failure.
+Known limits: a probe lost to ordinary congestion is read as an MTU limit and is not retried; the lost probe is also counted by loss recovery as congestion loss (small cwnd cost) (fixed 2026-12-22: probes no longer count, and the cost was not small, 3.4 s instead of 0.6 s for 5 MB over a 1380-byte, 40 ms path); there is no black-hole detection (a path whose MTU later shrinks is not noticed); the search never raises `hi` again after a failure.
 
 ## Stateless responses: Retry, Version Negotiation, Stateless Reset (2026-12-11)
 
