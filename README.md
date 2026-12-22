@@ -87,7 +87,7 @@ The engine is written from the RFCs and drafts, layered and kept as small as pos
 
 Rust applications depend on the `quicst` crate (`crates/quicst`), which gathers the engine, the UDP driver (on by default) and WebTransport (feature `wt`).
 
-The packages are named `quicst` and `quicst-*`; the directories of the latter are `crates/quic-*`. The library packages are ready for crates.io but not published there yet (`docs/RELEASING.txt`, section 9). The C API code is the package `quicst-capi`; the package `quicst-clib` builds it into the library `quicst`, and `quicst-jni` builds the Java one.
+The packages are named `quicst` and `quicst-*`; the directories of the latter are `crates/quic-*`. The library packages are on [crates.io](https://crates.io/crates/quicst) since 0.5.0 (`cargo add quicst`; `docs/RELEASING.txt`, section 9). The C API code is the package `quicst-capi`; the package `quicst-clib` builds it into the library `quicst`, and `quicst-jni` builds the Java one.
 
 - `crates/quic-wire` : our own `no_std`, dependency-free, `forbid(unsafe_code)` wire codec written from RFC 9000/9221 (varints, packet numbers, headers, frames, transport parameters), with RFC test vectors and never-panics tests.
 - `crates/quic-crypto` : packet protection from RFC 9001 on `rind`: Initial secrets, AEAD seal/open in place, header protection, key update, Retry integrity tag, with RFC test vectors. Key-exchange agnostic, so hybrid post-quantum TLS groups need no change here (see ADR-0003).
@@ -124,7 +124,7 @@ quicst is a selectable QUIC backend in the red5 MoQ relay, moqxr and libmoq (`mo
 |---|---|
 | red5 MoQ relay | merged; the 0.4.0 package names are in an open pull request (red5-moq-relay#46) |
 | moqxr, its own publisher (`-DOPENMOQ_ENABLE_QUICST=ON`, `--quic-stack quicst`) | merged; the library name `quicst` is in [openmoq/moqxr#194](https://github.com/openmoq/moqxr/pull/194) (open) |
-| libmoq (moq5) | [openmoq/moq5#87](https://github.com/openmoq/moq5/pull/87) was closed on purpose; a new pull request follows once quicst is on crates.io |
+| libmoq (moq5) | [openmoq/moq5#87](https://github.com/openmoq/moq5/pull/87) was closed on purpose; a new pull request follows once quicst has settled |
 | moqxr through libmoq (`--libmoq-backend quicst`) | open: [openmoq/moqxr#191](https://github.com/openmoq/moqxr/pull/191) |
 
 - libmoq: `adapters/quicst` is a managed facade over `quicst-capi`: a client (one network thread) and a polled server (`moq_quicst_listener_t`: `accept()`/`wait()`, one connection object per accepted client, version from the ALPN). Build with `-DMOQ_BUILD_QUICST_MANAGED=ON -DMOQ_QUICST_ROOT=<this checkout>`; select with `moq_endpoint_cfg_t.backend = MOQ_TRANSPORT_BACKEND_QUICST` (raw QUIC or WebTransport, exact single version). AUTO never resolves to it. Tests: `quicst_listener` (two clients against the listener) and `endpoint_quicst_smoke` (a quicst client against an MsQuic server, a real MoQ SETUP/SUBSCRIBE/object loop).
