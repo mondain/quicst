@@ -335,6 +335,11 @@ impl SendBuf {
 
     pub fn on_acked(&mut self, offset: u64, len: usize, fin: bool) {
         let end = offset + len as u64;
+        if !fin && offset <= self.base && self.acked.is_empty() && self.retransmit.is_empty() {
+            // The usual case: the acknowledged prefix grows and nothing else is recorded.
+            self.release_to(end);
+            return;
+        }
         // Bytes below `base` are released already. Recording them again would leave a range at the
         // front that never reaches `base`, and nothing after it would be released.
         self.acked.insert(offset.max(self.base), end);
@@ -343,20 +348,26 @@ impl SendBuf {
             self.fin_acked = true;
             self.fin_lost = false;
         }
-        // Release the contiguous acknowledged prefix.
         if let Some(&(s, e)) = self.acked.as_slice().first()
             && s <= self.base
-            && e > self.base
         {
-            match &mut self.segs {
-                Some(l) => l.release(e),
-                None => {
-                    self.data.drain(..(e - self.base) as usize);
-                }
-            }
-            self.base = e;
+            self.release_to(e);
             self.acked.remove(0, e);
         }
+    }
+
+    /// Let go of the acknowledged bytes below `end`.
+    fn release_to(&mut self, end: u64) {
+        if end <= self.base {
+            return;
+        }
+        match &mut self.segs {
+            Some(l) => l.release(end),
+            None => {
+                self.data.drain(..(end - self.base) as usize);
+            }
+        }
+        self.base = end;
     }
 
     pub fn on_lost(&mut self, offset: u64, len: usize, fin: bool) {

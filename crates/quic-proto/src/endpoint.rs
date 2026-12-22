@@ -61,7 +61,7 @@ const BURST: u32 = 64;
 pub struct Endpoint {
     cfg: Config,
     server_tls: Option<Arc<rustls::ServerConfig>>,
-    conns: HashMap<Handle, Entry>,
+    conns: HashMap<Handle, Entry, crate::connection::CountBuild>,
     by_cid: HashMap<ConnectionId, Handle>,
     accepted: VecDeque<Handle>,
     /// Server connections that have not finished their handshake.
@@ -95,7 +95,7 @@ impl Endpoint {
         Self {
             cfg,
             server_tls,
-            conns: HashMap::new(),
+            conns: HashMap::default(),
             by_cid: HashMap::new(),
             accepted: VecDeque::new(),
             pending_hs: BTreeSet::new(),

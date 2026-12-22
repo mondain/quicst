@@ -213,12 +213,13 @@ enum State {
     Closed,
 }
 
-/// A fast hasher for keys we choose ourselves (packet numbers): the std one is SipHash, built to
-/// resist chosen keys, and showed up as several percent of a bulk sender's time.
+/// A fast hasher for keys we count up ourselves (connection handles): the std one is SipHash,
+/// built to resist chosen keys, and showed up as several percent of a bulk transfer. Not for keys
+/// a peer can choose, such as connection IDs.
 #[derive(Default, Clone, Copy)]
-struct PnHasher(u64);
+pub(crate) struct CountHasher(u64);
 
-impl std::hash::Hasher for PnHasher {
+impl std::hash::Hasher for CountHasher {
     fn write(&mut self, bytes: &[u8]) {
         for b in bytes {
             self.write_u64(u64::from(*b));
@@ -232,7 +233,7 @@ impl std::hash::Hasher for PnHasher {
     }
 }
 
-type PnBuild = std::hash::BuildHasherDefault<PnHasher>;
+pub(crate) type CountBuild = std::hash::BuildHasherDefault<CountHasher>;
 
 /// The records of one sent packet: the first few inline (almost every packet has one to three),
 /// the rest on the heap, so a sender does not allocate per packet.
@@ -240,6 +241,8 @@ type PnBuild = std::hash::BuildHasherDefault<PnHasher>;
 struct RecList {
     inline: [Option<Rec>; 3],
     n: u8,
+    /// Sent with ECT(0) and not yet counted as acknowledged or lost.
+    marked: bool,
     more: Vec<Rec>,
 }
 
@@ -305,6 +308,14 @@ impl SentFrames {
             r.base += 1;
         }
         out
+    }
+
+    /// Take the ECN mark of a 1-RTT packet, if it has one.
+    fn take_mark(&mut self, pn: u64) -> bool {
+        let r = &mut self.spaces[2];
+        pn.checked_sub(r.base)
+            .and_then(|i| r.slots.get_mut(i as usize)?.as_mut())
+            .is_some_and(|l| std::mem::take(&mut l.marked))
     }
 
     fn clear_space(&mut self, space: usize) {
@@ -423,8 +434,6 @@ pub enum EcnStatus {
 #[derive(Debug)]
 struct EcnState {
     status: EcnStatus,
-    /// Eliciting 1-RTT packets we marked that are neither acked nor lost yet.
-    marked: std::collections::HashSet<u64, PnBuild>,
     sent: u64,
     acked: u64,
     lost: u64,
@@ -546,33 +555,60 @@ pub const DEFAULT_STREAM_PRIORITY: u32 = 1 << 31;
 /// streams with equal keys take turns.
 #[derive(Default)]
 struct SendQueue {
+    /// The bucket served last, kept (even empty) so a stream that stays busy costs no allocation.
+    /// Its key is never in `buckets`.
+    cur: (u32, VecDeque<u64>),
     buckets: BTreeMap<u32, VecDeque<u64>>,
     len: usize,
 }
 
 impl SendQueue {
+    fn bucket(&mut self, prio: u32) -> &mut VecDeque<u64> {
+        if self.cur.0 != prio {
+            if !self.cur.1.is_empty() {
+                return self.buckets.entry(prio).or_default();
+            }
+            self.cur.0 = prio;
+            if let Some(b) = self.buckets.remove(&prio) {
+                self.cur.1 = b;
+            }
+        }
+        &mut self.cur.1
+    }
+
     fn push_back(&mut self, prio: u32, id: u64) {
-        self.buckets.entry(prio).or_default().push_back(id);
+        self.bucket(prio).push_back(id);
         self.len += 1;
     }
 
     fn push_front(&mut self, prio: u32, id: u64) {
-        self.buckets.entry(prio).or_default().push_front(id);
+        self.bucket(prio).push_front(id);
         self.len += 1;
     }
 
     fn pop_front(&mut self) -> Option<(u32, u64)> {
-        let mut e = self.buckets.first_entry()?;
-        let prio = *e.key();
-        let id = e.get_mut().pop_front()?;
-        if e.get().is_empty() {
-            e.remove();
+        if let Some((&p, _)) = self.buckets.first_key_value()
+            && (self.cur.1.is_empty() || p < self.cur.0)
+        {
+            let next = self.buckets.remove(&p)?;
+            let (old, q) = std::mem::replace(&mut self.cur, (p, next));
+            if !q.is_empty() {
+                self.buckets.insert(old, q);
+            }
         }
+        let id = self.cur.1.pop_front()?;
         self.len -= 1;
-        Some((prio, id))
+        Some((self.cur.0, id))
     }
 
     fn remove(&mut self, prio: u32, id: u64) {
+        if self.cur.0 == prio {
+            if let Some(i) = self.cur.1.iter().position(|x| *x == id) {
+                self.cur.1.remove(i);
+                self.len -= 1;
+            }
+            return;
+        }
         if let Some(b) = self.buckets.get_mut(&prio) {
             if let Some(i) = b.iter().position(|x| *x == id) {
                 b.remove(i);
@@ -585,7 +621,11 @@ impl SendQueue {
     }
 
     fn iter(&self) -> impl Iterator<Item = u64> + '_ {
-        self.buckets.values().flatten().copied()
+        self.cur
+            .1
+            .iter()
+            .chain(self.buckets.values().flatten())
+            .copied()
     }
 }
 
@@ -1007,7 +1047,6 @@ impl Connection {
                 } else {
                     EcnStatus::Off
                 },
-                marked: Default::default(),
                 sent: 0,
                 acked: 0,
                 lost: 0,
@@ -2260,7 +2299,7 @@ impl Connection {
         }
         self.stats.packets_lost += lost.len() as u64;
         for p in &lost {
-            if p.cookie == 2 && self.ecn.marked.remove(&p.pn) {
+            if p.cookie == 2 && self.sent_frames.take_mark(p.pn) {
                 self.ecn.lost += 1;
             }
         }
@@ -3302,7 +3341,7 @@ impl Connection {
             .recovery
             .acked()
             .iter()
-            .filter(|p| self.ecn.marked.remove(&p.pn))
+            .filter(|p| self.sent_frames.take_mark(p.pn))
             .count() as u64;
         self.ecn.acked += newly;
         let Some(c) = c else {
@@ -3498,20 +3537,28 @@ impl Connection {
             return Some(n);
         }
         self.ecn.tx = ecn::NOT_ECT;
-        let plan: Vec<usize> = (0..3).filter(|&i| self.wants_to_send(i, now)).collect();
+        let mut levels = [0usize; 3];
+        let mut n_levels = 0;
+        for i in 0..3 {
+            if self.wants_to_send(i, now) {
+                levels[n_levels] = i;
+                n_levels += 1;
+            }
+        }
+        let plan = &levels[..n_levels];
         if plan.is_empty()
             && let Some(n) = self.try_zero_rtt(now, buf)
         {
             return Some(n);
         }
         self.ecn.marking =
-            plan == [2] && matches!(self.ecn.status, EcnStatus::Testing | EcnStatus::Capable);
+            *plan == [2] && matches!(self.ecn.status, EcnStatus::Testing | EcnStatus::Capable);
         if plan.is_empty() {
             self.pacer_wake = None;
             return None;
         }
         // Pace ordinary 1-RTT sending. ACKs, probes, handshake data and close are never held.
-        let paced = plan == [2]
+        let paced = *plan == [2]
             && self.state == State::Established
             && self.spaces[2].probe == 0
             && !self.spaces[2].ack_due(now);
@@ -3686,7 +3733,7 @@ impl Connection {
             );
         }
         if i == 2 && self.ecn.marking && eliciting {
-            self.ecn.marked.insert(pn);
+            recs.marked = true;
             self.ecn.sent += 1;
         }
         if eliciting {
@@ -4248,5 +4295,56 @@ mod tests {
             reset_token(&[0x11; 32], &[1, 2, 3, 4, 5, 6, 7, 8]),
             0x250a8578172bf9cdcfe1d3eccd2fab1a_u128.to_be_bytes()
         );
+    }
+
+    /// The queue against the plain map of buckets it stands for, over a long run of mixed calls.
+    #[test]
+    fn the_send_queue_orders_like_a_map_of_buckets() {
+        let mut q = SendQueue::default();
+        let mut model: BTreeMap<u32, VecDeque<u64>> = BTreeMap::new();
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = 0u64;
+        for _ in 0..50_000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let prio = (x >> 8) as u32 % 4;
+            match x % 7 {
+                0 | 1 => {
+                    q.push_back(prio, next);
+                    model.entry(prio).or_default().push_back(next);
+                    next += 1;
+                }
+                2 => {
+                    q.push_front(prio, next);
+                    model.entry(prio).or_default().push_front(next);
+                    next += 1;
+                }
+                3 => {
+                    // Half the time an entry that exists, otherwise one that does not.
+                    let id = match model.get(&prio).and_then(|b| b.back()) {
+                        Some(&id) if x & 0x10000 != 0 => id,
+                        _ => u64::MAX,
+                    };
+                    q.remove(prio, id);
+                    if let Some(b) = model.get_mut(&prio) {
+                        b.retain(|v| *v != id);
+                    }
+                }
+                _ => {
+                    let want = model
+                        .iter_mut()
+                        .find_map(|(p, b)| b.pop_front().map(|id| (*p, id)));
+                    assert_eq!(q.pop_front(), want);
+                }
+            }
+            model.retain(|_, b| !b.is_empty());
+            let mut have: Vec<u64> = q.iter().collect();
+            let mut want: Vec<u64> = model.values().flatten().copied().collect();
+            assert_eq!(q.len, want.len());
+            have.sort_unstable();
+            want.sort_unstable();
+            assert_eq!(have, want);
+        }
     }
 }
