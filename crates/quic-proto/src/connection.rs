@@ -661,6 +661,12 @@ struct PathProbe {
     resend_at: Instant,
     recv: u64,
     sent: u64,
+    /// A challenge went out in a datagram under 1200 bytes, for want of amplification budget: an
+    /// answer proves the address but not that the path carries what QUIC needs.
+    small: bool,
+    /// The address is proven already; this is the second, full-size validation that `small`
+    /// calls for (RFC 9000 section 8.2.3).
+    size_only: bool,
 }
 
 /// A QUIC connection. Feed it datagrams and time; collect datagrams and events.
@@ -707,7 +713,10 @@ pub struct Connection {
     prev_addr: Option<SocketAddr>,
     path_probe: Option<PathProbe>,
     /// Answer a PATH_CHALLENGE that came from an address that is not our path, alone and there.
-    probe_reply: Option<([u8; 8], SocketAddr)>,
+    /// With the size of the datagram it came in, which bounds the answer.
+    probe_reply: Option<([u8; 8], SocketAddr, usize)>,
+    /// Size of the datagram being processed.
+    cur_len: usize,
     reply_only: bool,
     tx_dest: Option<SocketAddr>,
     peer_cid_set: bool,
@@ -944,6 +953,7 @@ impl Connection {
             prev_addr: None,
             path_probe: None,
             probe_reply: None,
+            cur_len: 0,
             reply_only: false,
             tx_dest: None,
             peer_cid_set: false,
@@ -1170,6 +1180,7 @@ impl Connection {
         }
         self.stats.datagrams_recv += 1;
         self.bytes_recv += data.len() as u64;
+        self.cur_len = data.len();
         if self.cur_from.is_some()
             && self.cur_from == self.peer_addr
             && let Some(p) = self.path_probe.as_mut()
@@ -1692,16 +1703,22 @@ impl Connection {
             Frame::PathChallenge(d) => match (self.cur_from, self.peer_addr) {
                 (Some(from), Some(path)) if from != path => {
                     // Probing from another address: answer there, not on our path.
-                    self.probe_reply = Some((d, from));
+                    self.probe_reply = Some((d, from, self.cur_len));
                 }
                 _ => self.pending.path_response = Some(d),
             },
             Frame::PathResponse(d) => {
                 let on_path = self.cur_from.is_none() || self.cur_from == self.peer_addr;
-                if on_path && self.path_probe.as_ref().is_some_and(|p| p.challenge == d) {
-                    self.path_probe = None;
+                if on_path && let Some(p) = self.path_probe.take_if(|p| p.challenge == d) {
                     self.prev_addr = None;
                     self.fallback_addr = None;
+                    if p.small {
+                        // The address is good and the budget lifted: now check the size.
+                        self.start_path_probe(now, 0);
+                        if let Some(p) = self.path_probe.as_mut() {
+                            p.size_only = true;
+                        }
+                    }
                 }
             }
             Frame::ConnectionClose(c) => {
@@ -2643,13 +2660,15 @@ impl Connection {
             resend_at: now + pto,
             recv,
             sent: 0,
+            small: false,
+            size_only: false,
         });
         self.pending.challenge = Some(challenge);
     }
 
     /// The newest non-probing packet came from a new address: follow it, but check it.
     fn on_path_change(&mut self, now: Instant, from: SocketAddr, recv: usize) {
-        if self.path_probe.is_none() {
+        if self.path_probe.as_ref().is_none_or(|p| p.size_only) {
             self.prev_addr = self.peer_addr;
         }
         // A port change alone is most likely a NAT rebinding on the same route; a different
@@ -3146,7 +3165,7 @@ impl Connection {
     /// Answer a PATH_CHALLENGE that arrived from an address other than our path, in a packet of
     /// its own sent back there (RFC 9000 section 8.2.2).
     fn try_path_reply(&mut self, now: Instant, buf: &mut [u8]) -> Option<usize> {
-        let (d, to) = self.probe_reply?;
+        let (d, to, len) = self.probe_reply?;
         if self.state != State::Established || self.spaces[2].send.is_none() {
             self.probe_reply = None;
             return None;
@@ -3154,12 +3173,24 @@ impl Connection {
         self.probe_reply = None;
         self.pending.path_response = Some(d);
         self.reply_only = true;
-        let size = self.mtu.min(buf.len());
-        let n = self.write_packet(2, &mut buf[..size], now, None);
+        // The connection may have moved to that address since: then its budget counts.
+        let on_path = self.peer_addr == Some(to);
+        let budget = if on_path {
+            self.amplification_budget()
+        } else {
+            3 * len
+        };
+        let size = self.mtu.min(buf.len()).min(budget);
+        let pad = (size >= MIN_INITIAL).then_some(MIN_INITIAL);
+        let n = self.write_packet(2, &mut buf[..size], now, pad);
         self.reply_only = false;
         let n = n?;
         self.tx_dest = Some(to);
-        self.bytes_sent += n as u64;
+        if on_path {
+            self.note_sent(n);
+        } else {
+            self.bytes_sent += n as u64;
+        }
         self.stats.datagrams_sent += 1;
         Some(n)
     }
@@ -3373,7 +3404,9 @@ impl Connection {
             return None;
         }
         let size = self.next_probe_size()?;
-        if buf.len() < size || self.recovery.available() < size as u64 {
+        if buf.len().min(self.amplification_budget()) < size
+            || self.recovery.available() < size as u64
+        {
             return None;
         }
         self.mtu_search.send = Some(size);
@@ -3494,7 +3527,15 @@ impl Connection {
         let initial_elicits = plan.contains(&0)
             && (self.spaces[0].crypto_tx.has_pending(u64::MAX) || self.spaces[0].probe > 0)
             && self.state != State::Closing;
-        let target = if initial_elicits {
+        // So must one with a PATH_CHALLENGE or PATH_RESPONSE, unless the amplification limit is in
+        // the way (RFC 9000 sections 8.2.1 and 8.2.2): then it goes as small as it is, which
+        // leaves the budget to other frames.
+        let challenging = self.pending.challenge.is_some();
+        let path_frames = plan.contains(&2)
+            && (challenging || self.pending.path_response.is_some())
+            && (self.can_send_eliciting() || self.spaces[2].probe > 0)
+            && self.state != State::Closing;
+        let target = if initial_elicits || (path_frames && limit >= MIN_INITIAL) {
             Some(MIN_INITIAL.min(limit))
         } else {
             None
@@ -3513,6 +3554,13 @@ impl Connection {
         }
         if off == 0 {
             return None;
+        }
+        if challenging
+            && self.pending.challenge.is_none()
+            && off < MIN_INITIAL
+            && let Some(p) = self.path_probe.as_mut()
+        {
+            p.small = true;
         }
         if self.ecn.marking {
             self.ecn.tx = ecn::ECT0;

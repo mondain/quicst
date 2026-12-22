@@ -184,6 +184,82 @@ fn a_nat_rebinding_is_followed_after_validation() {
     assert!(r.echo());
 }
 
+/// A small datagram from a new address leaves no budget for a full-size challenge. Once the
+/// address is proven the path is challenged again at 1200 bytes (RFC 9000 section 8.2.3).
+#[test]
+fn a_small_challenge_is_followed_by_a_full_size_one() {
+    let mut r = Rig::new();
+    assert!(r.echo());
+    r.caddr = addr(5001);
+    r.server_tx.clear();
+    assert!(r.echo());
+    assert!(r.server_tx[0].1 < 1200, "{:?}", r.server_tx);
+    let full = r.server_tx.iter().filter(|(_, n)| *n >= 1200).count();
+    assert_eq!(full, 1, "one full-size challenge: {:?}", r.server_tx);
+    // Settled: nothing more is validated.
+    r.server_tx.clear();
+    assert!(r.echo());
+    assert!(
+        r.server_tx.iter().all(|(_, n)| *n < 1200),
+        "{:?}",
+        r.server_tx
+    );
+}
+
+/// Moving again during the second validation: the newest address is unproven and limited.
+#[test]
+fn a_move_during_the_size_check_is_limited_again() {
+    let mut r = Rig::new();
+    assert!(r.echo());
+    let mut buf = vec![0u8; 2048];
+    let ping = |r: &mut Rig, from: SocketAddr, buf: &mut [u8]| {
+        let c = r.client.connection(r.ch).unwrap();
+        let id = c.open_stream(Dir::Bi).unwrap();
+        c.stream_write(id, b"x").unwrap();
+        let (_, n) = r.client.poll_transmit(r.now, buf).unwrap();
+        r.server.handle_datagram(r.now, from, &mut buf[..n]);
+        n
+    };
+    ping(&mut r, addr(5001), &mut buf);
+    // The small challenge reaches the client and its answer the server, no further.
+    while let Some((_, n)) = r.server.poll_transmit(r.now, &mut buf) {
+        r.client.handle_datagram(r.now, addr(4433), &mut buf[..n]);
+    }
+    while let Some((_, n)) = r.client.poll_transmit(r.now, &mut buf) {
+        r.server.handle_datagram(r.now, addr(5001), &mut buf[..n]);
+    }
+    let sh = r.server_handle();
+    let c = r.server.connection(sh).unwrap();
+    let id = c.open_stream(Dir::Uni).unwrap();
+    c.stream_write(id, &vec![7u8; 100_000]).unwrap();
+    let n = ping(&mut r, addr(5002), &mut buf);
+    let mut sent = 0;
+    while let Some((to, m)) = r.server.poll_transmit(r.now, &mut buf) {
+        assert_eq!(to, addr(5002));
+        sent += m;
+    }
+    assert!(sent > 0 && sent <= 3 * n, "sent {sent} after receiving {n}");
+}
+
+/// Datagrams with a PATH_CHALLENGE or PATH_RESPONSE are 1200 bytes when the budget allows
+/// (RFC 9000 sections 8.2.1 and 8.2.2).
+#[test]
+fn path_validation_datagrams_are_full_size() {
+    let mut r = Rig::new();
+    assert!(r.echo());
+    let mut buf = vec![0u8; 2048];
+    assert!(r.client.migrate(r.ch, r.now));
+    let (_, n) = r.client.poll_transmit(r.now, &mut buf).unwrap();
+    assert_eq!(n, 1200, "the client's challenge");
+    r.caddr = addr(5001);
+    r.server.handle_datagram(r.now, r.caddr, &mut buf[..n]);
+    r.server_tx.clear();
+    r.run();
+    let full = r.server_tx.iter().filter(|(_, n)| *n >= 1200).count();
+    assert_eq!(full, 2, "answer and own challenge: {:?}", r.server_tx);
+    assert!(r.echo());
+}
+
 #[test]
 fn a_client_can_migrate_many_times() {
     let mut r = Rig::new();
