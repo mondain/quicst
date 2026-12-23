@@ -15,7 +15,7 @@ name = "quicst_jni"
 crate-type = ["cdylib", "rlib"]
 
 [features]
-# Hybrid post-quantum TLS (see quic-capi)
+# Hybrid post-quantum TLS (see quicst-capi)
 post-quantum = ["quicst-capi/post-quantum"]
 
 [dependencies]
