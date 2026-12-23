@@ -16,7 +16,9 @@ cargo build --release --manifest-path "$ROOT/Cargo.toml" -p quicst-clib -p quics
 c++ -std=c++17 -Wall -Wextra -Werror -I"$ROOT/crates/quic-capi/include" \
   "$ROOT/examples/jni_echo_client.cpp" -L"$ROOT/target/release" -lquicst \
   -Wl,-rpath,"$ROOT/target/release" -o "$WORK/jni_echo_client"
-QUICST_DIR=$ROOT bash "$RELAY/scripts/build-quicst-native-library.sh" >/dev/null
+# The relay builds libquicst_jni from crates.io, so hand it this checkout's build instead.
+mkdir -p "$RELAY/quicst-jni/build/lib"
+cp "$ROOT/target/release/libquicst_jni.so" "$RELAY/quicst-jni/build/lib/"
 
 cd "$RELAY"
 QUICST_TEST_CLIENT="$WORK/jni_echo_client" MAVEN_SKIP_RC=1 \
