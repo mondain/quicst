@@ -5,14 +5,17 @@ description = "JNI bridge exposing the quicst QUIC server to the red5 MoQ relay 
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-publish = false
+repository.workspace = true
+readme = "README.md"
+keywords = ["quic", "jni", "moq", "webtransport"]
+categories = ["network-programming", "api-bindings"]
 
 [lib]
 name = "quicst_jni"
 crate-type = ["cdylib", "rlib"]
 
 [features]
-# Hybrid post-quantum TLS (see quic-capi)
+# Hybrid post-quantum TLS (see quicst-capi)
 post-quantum = ["quicst-capi/post-quantum"]
 
 [dependencies]

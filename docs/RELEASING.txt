@@ -129,8 +129,8 @@ usable. Behaviour changes to defaults get the same notice.
 9. Publishing to crates.io
 
 Published: quicst (the crate Rust applications use), quicst-wire, quicst-crypto, quicst-recovery, quicst-udp, quicst-proto, quicst-driver,
-quicst-wt and quicst-capi. Not published: quicst-clib (builds libquicst from quicst-capi),
-quicst-jni, quicst-harness, quicst-perf. Directory
+quicst-wt, quicst-capi and quicst-jni (the relay builds libquicst_jni from it). Not published:
+quicst-clib (builds libquicst from quicst-capi), quicst-harness, quicst-perf. Directory
 names under crates/ keep the quic- prefix.
 
 0.5.0 (2026-12-22) is the first version there; 0.1.0 to 0.4.0 exist only as tags.
@@ -138,7 +138,7 @@ A published version can never be replaced or removed, only yanked, so publish la
 checkout of the tag, after the gate and the native libraries have passed.
 
   cargo publish --locked -p quicst-wire -p quicst-crypto -p quicst-recovery -p quicst-udp \
-    -p quicst-proto -p quicst-driver -p quicst-wt -p quicst-capi -p quicst
+    -p quicst-proto -p quicst-driver -p quicst-wt -p quicst-capi -p quicst -p quicst-jni
 
 Cargo orders them by dependency. --dry-run does everything but the upload.
 
