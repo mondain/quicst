@@ -5,7 +5,10 @@ description = "JNI bridge exposing the quicst QUIC server to the red5 MoQ relay 
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-publish = false
+repository.workspace = true
+readme = "README.md"
+keywords = ["quic", "jni", "moq", "webtransport"]
+categories = ["network-programming", "api-bindings"]
 
 [lib]
 name = "quicst_jni"
