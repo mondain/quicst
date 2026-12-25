@@ -8,7 +8,7 @@ quicst is a small QUIC v1 library written in Rust from the RFCs, with a C API an
 
 ## Status
 
-Version 0.5.0 (`docs/CHANGELOG.txt`). The API may change between minor versions (see Versioning and releases), and the code has not had an independent security review.
+Version 0.5.1 (`docs/CHANGELOG.txt`). The API may change between minor versions (see Versioning and releases), and the code has not had an independent security review.
 
 - Interoperates with unmodified picoquic, msquic and kuic in both directions on the QUIC performance protocol (`tools/interop.sh`, 41 cases, including Retry, migration and key updates).
 - Carries MoQ traffic between moqxr, libmoq and the red5 MoQ relay (see libmoq and moqxr integration).
