@@ -1,6 +1,6 @@
 [package]
 name = "quicst"
-version = "0.5.0"
+version = "0.5.1"
 description = "A small QUIC v1 library: a sans-I/O engine, a UDP driver and WebTransport"
 edition.workspace = true
 license.workspace = true
