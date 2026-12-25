@@ -21,3 +21,6 @@ post-quantum = ["quicst-capi/post-quantum"]
 [dependencies]
 jni = "0.21"
 quicst-capi = { workspace = true }
+
+[dev-dependencies]
+quicst-harness = { workspace = true }

@@ -616,6 +616,7 @@ version = "0.5.0"
 dependencies = [
  "jni",
  "quicst-capi",
+ "quicst-harness",
 ]
 
 [[package]]
