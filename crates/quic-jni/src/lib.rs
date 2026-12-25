@@ -11,6 +11,8 @@
 //! sees the all-or-nothing `sendStreamData` it expects.
 #![allow(clippy::missing_safety_doc)]
 
+mod dial;
+
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::{CStr, CString, c_char, c_int};
@@ -184,7 +186,8 @@ struct Server {
     id: i64,
     cmds: Mutex<VecDeque<Cmd>>,
     stop: AtomicBool,
-    waker: SendPtr<QsWaker>,
+    /// Unset while a client connection is still being dialled.
+    waker: OnceLock<SendPtr<QsWaker>>,
     thread: Mutex<Option<JoinHandle<()>>>,
     net_thread: OnceLock<ThreadId>,
     /// An outbound client endpoint with a single connection: the thread ends with it.
@@ -196,7 +199,29 @@ impl Drop for Server {
     fn drop(&mut self) {
         // The waker is an independent handle: it outlives the endpoint, and every clone of this
         // Arc (sessions hold one) may still call `qs_waker_wake`, so it is freed only here.
-        unsafe { qs_waker_free(self.waker.0) };
+        if let Some(w) = self.waker.get() {
+            unsafe { qs_waker_free(w.0) };
+        }
+    }
+}
+
+impl Server {
+    fn wake(&self) {
+        if let Some(w) = self.waker.get() {
+            unsafe { qs_waker_wake(w.0) };
+        }
+    }
+
+    /// Take a queued close of `sid`: the only command that applies before a dial has finished.
+    fn take_close(&self, sid: i64) -> Option<(u64, String)> {
+        let mut q = self.cmds.lock().unwrap_or_else(|e| e.into_inner());
+        let i = q
+            .iter()
+            .position(|c| matches!(c, Cmd::Close { sid: s, .. } if *s == sid))?;
+        match q.remove(i) {
+            Some(Cmd::Close { code, reason, .. }) => Some((code, reason)),
+            _ => None,
+        }
     }
 }
 
@@ -217,6 +242,21 @@ struct Session {
     peer_frame_max: AtomicI64,
     /// rtt and pacing rate at the last path-quality report, and its congestion state.
     reported: Mutex<[i64; 3]>,
+}
+
+impl Session {
+    fn new(id: i64, conn: u64, server: Arc<Server>) -> Arc<Self> {
+        Arc::new(Self {
+            id,
+            conn,
+            server,
+            queued: AtomicI64::new(0),
+            stats: Mutex::new([0; 10]),
+            datagram_max: AtomicI64::new(0),
+            peer_frame_max: AtomicI64::new(-1),
+            reported: Mutex::new([0; 3]),
+        })
+    }
 }
 
 static NEXT_ID: AtomicI64 = AtomicI64::new(1);
@@ -779,16 +819,7 @@ fn handle_event(env: &mut JNIEnv, cb: &GlobalRef, ev: QsEvent, buf: &mut [u8]) {
             let Some(server) = with_net(|n| n.server.clone()) else {
                 return;
             };
-            let s = Arc::new(Session {
-                id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
-                conn: ev.conn,
-                server,
-                queued: AtomicI64::new(0),
-                stats: Mutex::new([0; 10]),
-                datagram_max: AtomicI64::new(0),
-                peer_frame_max: AtomicI64::new(-1),
-                reported: Mutex::new([0; 3]),
-            });
+            let s = Session::new(NEXT_ID.fetch_add(1, Ordering::Relaxed), ev.conn, server);
             sessions(|m| m.insert(s.id, s.clone()));
             with_net(|n| n.by_conn.insert(ev.conn, s));
         }
@@ -925,6 +956,7 @@ fn network_thread(
     vm: JavaVM,
     cb: GlobalRef,
     seed: Option<Arc<Session>>,
+    first: Vec<QsEvent>,
 ) {
     let Ok(mut env) = vm.attach_current_thread_permanently() else {
         eprintln!("quicst-jni: cannot attach the network thread to the JVM");
@@ -946,7 +978,7 @@ fn network_thread(
         });
     });
     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        run_loop(&server, ep.0, &mut env, &cb)
+        run_loop(&server, ep.0, &mut env, &cb, first)
     }));
     if ran.is_err() {
         eprintln!("quicst-jni: the network thread panicked; closing the server");
@@ -985,8 +1017,18 @@ fn network_thread(
     }
 }
 
-fn run_loop(server: &Arc<Server>, ep: *mut QsEndpoint, env: &mut JNIEnv, cb: &GlobalRef) {
+/// `first` are events raised before this thread took the endpoint over.
+fn run_loop(
+    server: &Arc<Server>,
+    ep: *mut QsEndpoint,
+    env: &mut JNIEnv,
+    cb: &GlobalRef,
+    first: Vec<QsEvent>,
+) {
     let mut buf = vec![0u8; READ_BUF];
+    for ev in first {
+        handle_event(env, cb, ev, &mut buf);
+    }
     let mut next_stats = Instant::now();
     while !server.stop.load(Ordering::Acquire) {
         let cmds: Vec<Cmd> = server
@@ -1046,6 +1088,54 @@ fn run_loop(server: &Arc<Server>, ep: *mut QsEndpoint, env: &mut JNIEnv, cb: &Gl
 }
 
 // ---- JNI entry points -----------------------------------------------------------------------
+
+/// Dial a client connection, then become its network thread. `sid` is already registered, so
+/// Java may close it while the handshake is still running.
+fn client_thread(
+    server: Arc<Server>,
+    sid: i64,
+    attempts: Vec<dial::Attempt>,
+    name: CString,
+    vm: JavaVM,
+    cb: GlobalRef,
+) {
+    let mut closed = (0, "server stopped".to_string());
+    let dialed = dial::race(attempts, &name, dial::STAGGER, || {
+        if server.stop.load(Ordering::Acquire) {
+            return true;
+        }
+        match server.take_close(sid) {
+            Some(c) => {
+                closed = c;
+                true
+            }
+            None => false,
+        }
+    });
+    let (code, reason) = match dialed {
+        Ok(d) => {
+            let waker = unsafe { qs_waker_new(d.ep) };
+            if waker.is_null() {
+                unsafe { qs_endpoint_free(d.ep) };
+                (0, "cannot create the client waker".to_string())
+            } else {
+                let _ = server.waker.set(SendPtr(waker));
+                let sess = Session::new(sid, d.conn, server.clone());
+                sessions(|m| m.insert(sid, sess.clone()));
+                network_thread(server, SendPtr(d.ep), vm, cb, Some(sess), d.events);
+                return;
+            }
+        }
+        Err(dial::DialError::Aborted) => closed,
+        Err(dial::DialError::Failed { code, reason }) => (code, reason),
+    };
+    sessions(|m| m.remove(&sid));
+    servers(|m| m.remove(&server.id));
+    match vm.attach_current_thread_permanently() {
+        Ok(mut env) => cb_closed(&mut env, &cb, sid, code, &reason),
+        Err(_) => eprintln!("quicst-jni: cannot attach the network thread to the JVM"),
+    }
+}
 
 fn jstr(env: &mut JNIEnv, s: &JString) -> Option<String> {
     env.get_string(s).ok().map(Into::into)
@@ -1259,7 +1349,7 @@ pub extern "system" fn Java_org_red5_server_net_quicst_QuicstServer_createServer
             id,
             cmds: Mutex::new(VecDeque::new()),
             stop: AtomicBool::new(false),
-            waker: SendPtr(waker),
+            waker: OnceLock::from(SendPtr(waker)),
             thread: Mutex::new(None),
             net_thread: OnceLock::new(),
             oneshot: false,
@@ -1270,7 +1360,7 @@ pub extern "system" fn Java_org_red5_server_net_quicst_QuicstServer_createServer
         let ep_ptr = SendPtr(ep);
         match thread::Builder::new()
             .name(format!("quicst-net-{id}"))
-            .spawn(move || network_thread(s2, ep_ptr, vm, cb, None))
+            .spawn(move || network_thread(s2, ep_ptr, vm, cb, None, Vec::new()))
         {
             Ok(h) => {
                 *server.thread.lock().unwrap_or_else(|e| e.into_inner()) = Some(h);
@@ -1297,7 +1387,7 @@ pub extern "system" fn Java_org_red5_server_net_quicst_QuicstServer_stopServerNa
             return JNI_FALSE;
         };
         server.stop.store(true, Ordering::Release);
-        unsafe { qs_waker_wake(server.waker.0) };
+        server.wake();
         let handle = server
             .thread
             .lock()
@@ -1330,7 +1420,7 @@ fn submit(sid: i64, cmd: Cmd) -> i64 {
         }
         q.push_back(cmd);
     }
-    unsafe { qs_waker_wake(server.waker.0) };
+    server.wake();
     1
 }
 
@@ -1525,7 +1615,7 @@ fn open_stream(
             tail,
             reply: Some((tx, cancel.clone())),
         });
-    unsafe { qs_waker_wake(s.server.waker.0) };
+    s.server.wake();
     rx.recv_timeout(Duration::from_secs(5)).unwrap_or_else(|_| {
         cancel.store(true, Ordering::Release);
         -1
@@ -1896,7 +1986,7 @@ pub extern "system" fn Java_org_red5_server_net_quicst_QuicstServer_reloadCertif
                 key,
                 reply: Some((tx, cancel.clone())),
             });
-        unsafe { qs_waker_wake(server.waker.0) };
+        server.wake();
         jboolean::from(
             rx.recv_timeout(Duration::from_secs(5)).unwrap_or_else(|_| {
                 cancel.store(true, Ordering::Release);
@@ -1934,23 +2024,16 @@ pub extern "system" fn Java_org_red5_server_net_quicst_QuicstClient_connectNativ
             return -1;
         };
         // Resolve here: the engine dials an address and takes the name for certificate checks.
-        let Some(target) = std::net::ToSocketAddrs::to_socket_addrs(&(host.as_str(), port as u16))
-            .ok()
-            .and_then(|mut a| a.next())
-        else {
+        let targets = std::net::ToSocketAddrs::to_socket_addrs(&(host.as_str(), port as u16))
+            .map(|a| dial::order(a.collect()))
+            .unwrap_or_default();
+        if targets.is_empty() {
             eprintln!("quicst-jni: cannot resolve {host}");
             return -1;
-        };
-        let local = if target.is_ipv6() {
-            "[::]:0"
-        } else {
-            "0.0.0.0:0"
-        };
-        let (Ok(alpn_c), Ok(name_c), Ok(target_c), Ok(local_c), Ok(ca_c)) = (
+        }
+        let (Ok(alpn_c), Ok(name_c), Ok(ca_c)) = (
             CString::new(alpn),
             CString::new(host.clone()),
-            CString::new(target.to_string()),
-            CString::new(local),
             CString::new(ca.unwrap_or_default()),
         ) else {
             return -1;
@@ -1984,23 +2067,14 @@ pub extern "system" fn Java_org_red5_server_net_quicst_QuicstClient_connectNativ
             cfg.max_datagram_size = set.max_datagram;
             cfg.keep_alive_ms = set.keep_alive_ms;
         }
-        let mut err = [0 as c_char; 256];
-        let ep = unsafe { qs_endpoint_new(&cfg, 0, err.as_mut_ptr(), err.len()) };
-        if ep.is_null() {
-            let m = unsafe { CStr::from_ptr(err.as_ptr()) }
-                .to_string_lossy()
-                .into_owned();
-            eprintln!("quicst-jni: cannot create the client endpoint: {m}");
-            return -1;
+        let mut attempts = Vec::new();
+        for target in targets {
+            match dial::Attempt::new(&cfg, target) {
+                Ok(a) => attempts.push(a),
+                Err(e) => eprintln!("quicst-jni: cannot create the client endpoint: {e}"),
+            }
         }
-        if unsafe { qs_bind(ep, local_c.as_ptr()) } != QS_OK {
-            unsafe { qs_endpoint_free(ep) };
-            return -1;
-        }
-        let conn = unsafe { qs_connect(ep, target_c.as_ptr(), name_c.as_ptr()) };
-        let waker = unsafe { qs_waker_new(ep) };
-        if conn == 0 || waker.is_null() {
-            unsafe { qs_endpoint_free(ep) };
+        if attempts.is_empty() {
             return -1;
         }
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
@@ -2008,30 +2082,19 @@ pub extern "system" fn Java_org_red5_server_net_quicst_QuicstClient_connectNativ
             id,
             cmds: Mutex::new(VecDeque::new()),
             stop: AtomicBool::new(false),
-            waker: SendPtr(waker),
+            waker: OnceLock::new(),
             thread: Mutex::new(None),
             net_thread: OnceLock::new(),
             oneshot: true,
             wt: WtPolicy::default(),
         });
-        let sess = Arc::new(Session {
-            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
-            conn,
-            server: server.clone(),
-            queued: AtomicI64::new(0),
-            stats: Mutex::new([0; 10]),
-            datagram_max: AtomicI64::new(0),
-            peer_frame_max: AtomicI64::new(-1),
-            reported: Mutex::new([0; 3]),
-        });
-        let sid = sess.id;
+        let sid = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         servers(|m| m.insert(id, server.clone()));
-        sessions(|m| m.insert(sid, sess.clone()));
-        let ep_ptr = SendPtr(ep);
+        sessions(|m| m.insert(sid, Session::new(sid, 0, server.clone())));
         let s2 = server.clone();
         match thread::Builder::new()
             .name(format!("quicst-client-{id}"))
-            .spawn(move || network_thread(s2, ep_ptr, vm, cb, Some(sess)))
+            .spawn(move || client_thread(s2, sid, attempts, name_c, vm, cb))
         {
             Ok(h) => {
                 *server.thread.lock().unwrap_or_else(|e| e.into_inner()) = Some(h);
@@ -2040,7 +2103,6 @@ pub extern "system" fn Java_org_red5_server_net_quicst_QuicstClient_connectNativ
             Err(_) => {
                 servers(|m| m.remove(&id));
                 sessions(|m| m.remove(&sid));
-                unsafe { qs_endpoint_free(ep) };
                 -1
             }
         }
