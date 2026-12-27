@@ -18,6 +18,8 @@ on:
         description: "Platforms to build: linux (default), macos, windows, or a plus-separated mix such as linux+macos or all"
         type: string
         default: linux
+permissions:
+  contents: read
 jobs:
   plan:
     runs-on: ubuntu-24.04
