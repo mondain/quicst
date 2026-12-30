@@ -393,3 +393,35 @@ fn a_path_that_shrinks_after_probing_is_recovered_by_falling_back() {
     assert!(net.client.stats().pmtu_black_holes >= 1);
     assert!(net.client.max_datagram_size() <= 1250);
 }
+
+/// RFC 9001 section 5.7: until the client's last handshake message has been checked, its 1-RTT
+/// data must not reach the application, which could act on it for a client not yet authenticated.
+#[test]
+fn a_server_reads_no_stream_data_before_the_handshake_is_complete() {
+    for lost in 2..6 {
+        let mut net = Net::new();
+        net.loss = Box::new(move |from_client, idx| from_client && idx == lost);
+        assert!(net.run_until(Duration::from_secs(5), |n| {
+            n.client_events.contains(&Event::Connected)
+        }));
+        let id = net.client.open_stream(Dir::Bi).unwrap();
+        net.client.stream_write(id, b"request").unwrap();
+        net.client.stream_finish(id).unwrap();
+        let (mut got, mut buf) = (Vec::new(), [0u8; 64]);
+        net.run_until(Duration::from_secs(5), |n| {
+            if let Some(s) = n.server.as_mut()
+                && let Ok((k, _)) = s.stream_read(id, &mut buf)
+                && k > 0
+            {
+                assert!(!s.is_handshaking(), "read early, datagram {lost} lost");
+                got.extend_from_slice(&buf[..k]);
+            }
+            got.len() == 7
+        });
+        assert_eq!(
+            got, b"request",
+            "resent and delivered, datagram {lost} lost"
+        );
+        assert_eq!(net.server_events[0], Event::Connected);
+    }
+}

@@ -1217,9 +1217,9 @@ impl Connection {
         peer_scid: ConnectionId,
     ) {
         let early = self.zero_rtt.rx;
-        if i == 2 && !early && !self.handshake_done && path_limit(&self.cfg).is_some() {
-            // Overtook the end of the handshake (RFC 9001 section 5.7): the peer's parameters are
-            // not in force yet, so its multipath frames would look like errors. It resends.
+        if i == 2 && !early && !self.handshake_done {
+            // Overtook the end of the handshake (RFC 9001 section 5.7): the peer is not
+            // authenticated yet and its parameters are not in force. It resends what we drop.
             self.stats.dropped_packets += 1;
             return;
         }
