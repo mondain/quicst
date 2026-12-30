@@ -2387,6 +2387,9 @@ impl Connection {
         }
         sp.send = None;
         sp.recv = None;
+        // What they grew to for the handshake would stay for the life of the connection.
+        sp.crypto_tx = SendBuf::new();
+        sp.crypto_rx = RecvBuf::new();
         let pn = self.pn_mut(0, i);
         pn.ack_now = false;
         pn.ack_deadline = None;
