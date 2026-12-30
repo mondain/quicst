@@ -2496,8 +2496,11 @@ impl Connection {
         if self.matches_closing() {
             return t;
         }
-        // An ACK that cannot be sent for want of amplification budget must not keep waking us.
-        let can_send = |s: usize| self.amplification_budget(s) >= MIN_DATAGRAM;
+        // An ACK that cannot be sent, for want of amplification budget or of an open path, must not
+        // keep waking us.
+        let can_send = |s: usize| {
+            self.paths[s].closing.is_none() && self.amplification_budget(s) >= MIN_DATAGRAM
+        };
         for s in self.paths.slots() {
             let p = &self.paths[s];
             if let Some(c) = &p.closing {

@@ -595,3 +595,22 @@ fn a_server_moved_to_an_unvalidated_path_keeps_to_the_amplification_limit() {
     assert!(bytes(false) > 2 * bytes(true), "it had more to send");
     assert!(bytes(false) <= 3 * bytes(true));
 }
+
+/// Found by fuzzing: with every path abandoned an owed ACK has nowhere to go, and its timer must
+/// not keep waking the driver while the server waits for a new path.
+#[test]
+fn an_ack_owed_when_every_path_is_gone_wakes_nobody() {
+    let mut net = MultiNet::connected(2);
+    net.open_usable(false);
+    let now = net.now;
+    let ping = encode(Frame::Ping);
+    net.server()
+        .fuzz_receive_frames(now, &[ping, abandon(1)].concat());
+    net.server().fuzz_receive_frames(now, &abandon(0));
+    let slot = net.server().paths.find(1).unwrap();
+    net.server().paths[slot].pn.ack_deadline = Some(now);
+    let mut buf = [0u8; 1500];
+    assert_eq!(net.server().poll_transmit(now, &mut buf), None);
+    let next = net.server().poll_timeout().unwrap();
+    assert!(next > now, "stuck");
+}
