@@ -594,8 +594,13 @@ impl Connection {
                     }
                 }
                 if f.ping_due(now) && self.in_use_at(now) {
-                    let pn = &mut self.paths[slot].pn;
-                    pn.probe = pn.probe.max(1);
+                    let p = &mut self.paths[slot];
+                    p.pn.probe = p.pn.probe.max(1);
+                    if f.good_since.is_some() && p.asked.is_some() {
+                        // It hears us, perhaps, but we do not hear it.
+                        f.on_miss(next_pn);
+                    }
+                    self.ask(slot);
                 }
                 self.paths[slot].health = Health::Failed(f);
             }
@@ -611,8 +616,22 @@ impl Connection {
             was_main: self.main == slot,
         };
         p.pn.probe = 2;
+        self.ask(slot);
         self.rescue(slot);
         self.choose_main();
+    }
+
+    /// Have the next packet on a path in trouble carry a PATH_CHALLENGE. The answer must come back
+    /// on the same path, while the peer may send its ACKs on any other (RFC 10069 section 3).
+    fn ask(&mut self, slot: usize) {
+        let p = &mut self.paths[slot];
+        if p.probe.is_some() {
+            return; // its address is being validated: that is the same question
+        }
+        let mut challenge = [0; 8];
+        rand::fill(&mut challenge).expect("system randomness");
+        p.asked = Some(challenge);
+        p.challenge = p.asked;
     }
 
     /// The path does not deliver.
@@ -654,8 +673,8 @@ impl Connection {
         }
     }
 
-    /// An ACK up to packet `newest` of `slot` arrived on that path. Only packets sent after the
-    /// path went quiet prove that it is back: older ones may have made it before. That another
+    /// An ACK up to packet `newest` of `slot`, or the answer to a PATH_CHALLENGE, arrived on that
+    /// path. Only packets sent after the path went quiet prove that it is back: older ones may have made it before. That another
     /// path may have brought the same news already does not matter.
     #[inline(never)]
     pub(super) fn on_path_answer(&mut self, slot: usize, now: Instant, newest: u64) {
@@ -710,6 +729,7 @@ impl Connection {
         });
         p.probe = None;
         p.challenge = None;
+        p.asked = None;
         p.response = None;
         p.ping = false;
         p.pacer_wake = None;

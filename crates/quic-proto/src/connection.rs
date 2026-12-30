@@ -1848,6 +1848,9 @@ impl Connection {
                     } else {
                         self.on_validated(pi);
                     }
+                } else if on_path && self.paths[pi].asked.take_if(|a| *a == d).is_some() {
+                    // Whatever was asked was asked since the path went quiet.
+                    self.on_path_answer(pi, now, u64::MAX);
                 }
             }
             Frame::ConnectionClose(c) => {

@@ -567,6 +567,8 @@ pub(crate) struct Path {
     /// Where to go back to if the preferred address does not answer.
     pub(crate) fallback_addr: Option<SocketAddr>,
     pub(crate) probe: Option<PathProbe>,
+    /// What a path in trouble was last asked with a PATH_CHALLENGE, until it answers.
+    pub(crate) asked: Option<[u8; 8]>,
     /// PATH_CHALLENGE to send.
     pub(crate) challenge: Option<[u8; 8]>,
     /// PATH_RESPONSE to send.
@@ -614,6 +616,7 @@ impl Path {
             prev_addr: None,
             fallback_addr: None,
             probe: None,
+            asked: None,
             challenge: None,
             response: None,
         }
