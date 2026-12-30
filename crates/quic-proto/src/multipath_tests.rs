@@ -227,3 +227,371 @@ fn path_ack_limits() {
         assert_eq!(closed, want, "path {path_id} packet {pn}");
     }
 }
+
+// ---- path lifecycle -----------------------------------------------------------------------
+
+use crate::common::multi::{MultiNet, addr};
+use crate::{PathError, PathState};
+
+fn ms(n: u64) -> Duration {
+    Duration::from_millis(n)
+}
+
+/// The frames of the 1-RTT packets one side sent since `since`, decrypted, as debug text.
+fn frames_sent(net: &MultiNet, from_client: bool, since: crate::Instant) -> Vec<String> {
+    let rx = if from_client {
+        net.server.as_ref().unwrap()
+    } else {
+        &net.client
+    };
+    let mut out = Vec::new();
+    for s in &net.log {
+        if s.from_client == from_client && s.at >= since && s.data[0] & 0x80 == 0 {
+            let id = (0..8).find_map(|id| open_on(rx, &s.data, id));
+            let payload = id.expect("a packet of one of the first paths");
+            out.extend(Frames::new(&payload).map(|f| format!("{:?}", f.unwrap())));
+        }
+    }
+    out
+}
+
+/// The payload of a 1-RTT packet of path `id`.
+fn open_on(rx: &Connection, datagram: &[u8], id: u32) -> Option<Vec<u8>> {
+    let mut d = datagram.to_vec();
+    let at = Header::parse(&d, rx.local_cid().len()).unwrap().pn_offset;
+    let keys = rx.spaces[2].recv.as_ref().unwrap();
+    let n = keys.unprotect_header(&mut d, at).unwrap();
+    let trunc = d[at..at + n].iter().fold(0, |v, b| v << 8 | u64::from(*b));
+    // Short connections only: the numbers are still small enough not to need decoding.
+    let len = keys.open(id, trunc, &mut d, at + n).ok()?;
+    Some(d[at + n..at + n + len].to_vec())
+}
+
+#[test]
+fn ids_are_issued_for_unused_paths_in_order() {
+    // The smaller of the two limits counts.
+    let net = MultiNet::connected_with(cfg(4), cfg(3));
+    for c in [&net.client, net.server.as_ref().unwrap()] {
+        let ids: Vec<_> = (c.life.unopened.iter())
+            .filter(|(_, ids)| !ids.local_cids.is_empty())
+            .map(|(id, ids)| (*id, ids.local_cids[0].seq, ids.peer_cids.len()))
+            .collect();
+        assert_eq!(ids, [(1, 0, 1), (2, 0, 1)]);
+    }
+}
+
+/// RFC 10069 section 2.2.
+#[test]
+fn disable_active_migration_forbids_the_handshake_address() {
+    let mut net = MultiNet::connected(2);
+    net.client.peer.as_mut().unwrap().disable_active_migration = true;
+    assert_eq!(net.open(false), Err(PathError::Forbidden));
+    let (now, local, server) = (net.now, Some(net.links[1].addr), net.server_addr);
+    let same = net.client.open_path(now, local, Some(server), false);
+    assert_eq!(same, Err(PathError::Forbidden));
+    let other = Some(addr("10.9.0.2:443"));
+    assert_eq!(net.client.open_path(now, local, other, false), Ok(1));
+}
+
+/// RFC 9000 section 9, so without multipath too.
+#[test]
+fn migrate_respects_disable_active_migration() {
+    for paths in [1, 2] {
+        let mut net = MultiNet::connected(paths);
+        let now = net.now;
+        net.client.peer.as_mut().unwrap().disable_active_migration = true;
+        assert!(!net.client.migrate(now));
+        net.client.peer.as_mut().unwrap().disable_active_migration = false;
+        assert!(net.client.migrate(now));
+    }
+}
+
+#[test]
+fn the_peer_is_told_what_blocks_a_new_path() {
+    let mut net = MultiNet::connected(2);
+    let start = net.now;
+    let spare = std::mem::take(&mut net.client.life.unopened.get_mut(&1).unwrap().peer_cids);
+    assert_eq!(net.open(false), Err(PathError::NoConnectionId));
+    net.client.life.unopened.get_mut(&1).unwrap().peer_cids = spare;
+    assert_eq!(net.open(false), Ok(1));
+    assert_eq!(net.open(false), Err(PathError::NoPathId));
+    net.run_for(ms(200));
+    let sent = frames_sent(&net, true, start).join("\n");
+    assert!(sent.contains("PathCidsBlocked"), "{sent}");
+    assert!(sent.contains("PathsBlocked"), "{sent}");
+    assert_eq!(net.server().path_state(1), Some(PathState::Usable));
+}
+
+#[test]
+fn a_new_path_counts_packets_from_zero_and_uses_the_path_frames() {
+    let mut net = MultiNet::connected(2);
+    let start = net.now;
+    net.open_usable(false);
+    let first = (net.log.iter()).find(|s| s.link == 1 && s.from_client);
+    let payload = open_on(net.server.as_ref().unwrap(), &first.unwrap().data, 1).unwrap();
+    assert!(Frames::new(&payload).any(|f| matches!(f, Ok(Frame::PathChallenge(_)))));
+    net.run_for(ms(200));
+    for side in [true, false] {
+        let sent = frames_sent(&net, side, start).join("\n");
+        assert!(!sent.contains(" NewConnectionId") && !sent.starts_with("NewConnectionId"));
+        assert!(!sent.contains("\nAck("), "{sent}");
+    }
+}
+
+#[test]
+fn an_old_status_is_ignored() {
+    let mut net = MultiNet::connected(2);
+    net.open_usable(false);
+    let now = net.now;
+    let server = net.server();
+    let mut status = |backup: bool, seq: u32| {
+        let (path_id, sequence) = (VarInt::from_u32(1), VarInt::from_u32(seq));
+        let f = encode(if backup {
+            Frame::PathStatusBackup { path_id, sequence }
+        } else {
+            Frame::PathStatusAvailable { path_id, sequence }
+        });
+        server.fuzz_receive_frames(now, &f);
+        let slot = server.paths.find(1).unwrap();
+        server.paths[slot].ids.peer_backup
+    };
+    assert!(status(true, 5));
+    assert!(status(false, 4), "older");
+    assert!(status(false, 5), "the same again");
+    assert!(!status(false, 6));
+}
+
+#[test]
+fn a_lost_status_is_resent_only_if_it_is_the_last() {
+    let mut net = MultiNet::connected(2);
+    net.open_usable(false);
+    let start = net.now;
+    net.client.set_path_backup(1, true).unwrap();
+    net.links[0].up_c2s = false;
+    net.run_for(ms(1));
+    net.client.set_path_backup(1, false).unwrap();
+    net.run_for(ms(1));
+    net.links[0].up_c2s = true;
+    net.run_for(Duration::from_secs(2));
+    let sent = frames_sent(&net, true, start);
+    let count = |name: &str| sent.iter().filter(|f| f.starts_with(name)).count();
+    assert_eq!(count("PathStatusBackup"), 1);
+    assert!(count("PathStatusAvailable") >= 2);
+    let server = net.server.as_ref().unwrap();
+    let ids = &server.paths[server.paths.find(1).unwrap()].ids;
+    assert_eq!((ids.status_seq_rx, ids.peer_backup), (Some(1), false));
+}
+
+#[test]
+fn late_packets_on_an_abandoned_path_are_acknowledged_elsewhere() {
+    let mut net = MultiNet::connected(2);
+    net.open_usable(false);
+    // A ping leaves on the slower path, then the path is abandoned over the faster one.
+    net.links[1].delay = ms(200);
+    net.client.ping_path(1).unwrap();
+    net.run_for(ms(1));
+    let now = net.now;
+    net.client.abandon_path(now, 1, 0).unwrap();
+    net.run_for(ms(300));
+    let sent = frames_sent(&net, false, now + ms(150)).join("\n");
+    assert!(sent.contains("PathAck { path_id: VarInt(1)"), "{sent}");
+    assert_eq!(net.sent(1, false, now + ms(60)), 0);
+}
+
+#[test]
+fn state_goes_three_ptos_after_the_peers_abandon() {
+    let mut net = MultiNet::connected(2);
+    net.open_usable(false);
+    let now = net.now;
+    let pto = net.client.largest_pto();
+    net.client.abandon_path(now, 1, 0).unwrap();
+    assert!(net.run_until(ms(5000), |n| n.client.path_state(1).is_none()));
+    // The answer takes one round trip of 50 ms.
+    let took = net.now.saturating_since(now);
+    assert!(
+        took >= ms(50) + pto * 5 / 2 && took <= ms(80) + pto * 4,
+        "{took:?} with {pto:?}"
+    );
+}
+
+#[test]
+fn state_goes_after_the_idle_timeout_without_an_answer() {
+    let mut net = MultiNet::connected(2);
+    net.open_usable(false);
+    let now = net.now;
+    net.client.abandon_path(now, 1, 0).unwrap();
+    let mut at = now;
+    while net.client.path_state(1).is_some() {
+        at = at + ms(100);
+        net.client.last_activity = at; // the server is there, it only never abandons the path
+        net.client.handle_timeout(at);
+    }
+    assert_eq!(at, now + Duration::from_secs(30));
+}
+
+fn abandon(id: u32) -> Vec<u8> {
+    encode(Frame::PathAbandon {
+        path_id: VarInt::from_u32(id),
+        error_code: VarInt::from_u32(0),
+    })
+}
+
+#[test]
+fn when_the_peer_abandons_the_only_path() {
+    // A client closes at once.
+    let mut net = MultiNet::connected(2);
+    let now = net.now;
+    net.client.fuzz_receive_frames(now, &abandon(0));
+    assert_eq!(close_code(&mut net.client, now), Some(0));
+    // A server waits one probe timeout for another path ...
+    let mut net = MultiNet::connected(2);
+    let now = net.now;
+    net.server().fuzz_receive_frames(now, &abandon(0));
+    let wait = net.server().largest_pto();
+    let at = net.server().poll_timeout().unwrap();
+    assert_eq!(at, now + wait);
+    let mut buf = [0u8; 1500];
+    assert_eq!(net.server().poll_transmit(now, &mut buf), None);
+    net.server().handle_timeout(at);
+    assert!(
+        net.server().poll_transmit(at, &mut buf).is_some(),
+        "CONNECTION_CLOSE"
+    );
+    assert_eq!(close_code(net.server(), at), Some(0));
+    // ... and carries on over it.
+    let mut net = MultiNet::connected(2);
+    net.client.pending.paths.abandons.insert(0, 0);
+    net.run_for(ms(1));
+    net.open(false).unwrap();
+    net.run_for(Duration::from_secs(3));
+    assert_eq!(net.server().path_state(1), Some(PathState::Usable));
+    assert_eq!(net.client.path_state(0), None);
+}
+
+#[test]
+fn a_path_abandoned_before_use_is_closed_too() {
+    let mut net = MultiNet::connected(3);
+    net.server().pending.paths.abandons.insert(1, 0);
+    net.run_for(ms(100));
+    assert_eq!(net.open(false), Ok(2), "path 1 is used up");
+    assert!(
+        !net.client_events
+            .iter()
+            .any(|e| matches!(e, Event::PathClosed(..)))
+    );
+    net.run_for(Duration::from_secs(8));
+    assert_eq!(net.client.path_state(1), None);
+    assert_eq!(net.client.max_path_id_local, 3);
+}
+
+#[test]
+fn a_packet_that_fails_to_decrypt_opens_no_path() {
+    let mut net = MultiNet::connected(2);
+    let (now, from) = (net.now, net.links[1].addr);
+    let server = net.server.as_mut().unwrap();
+    let cid = server.life.unopened[&1].local_cids[0].cid;
+    let mut junk = vec![0x55u8; 1200];
+    junk[0] = 0x40;
+    junk[1..1 + cid.len()].copy_from_slice(cid.as_slice());
+    server.handle_datagram_on(now, None, from, 0, &mut junk);
+    assert_eq!(server.path_state(1), None);
+    assert_eq!(net.open_usable(false), 1);
+}
+
+#[test]
+fn protocol_errors() {
+    let v = VarInt::from_u32;
+    let two = v(2); // the limit is 1
+    let mut ack = [0u8; 32];
+    let mut w = Writer::new(&mut ack);
+    write_path_ack(&mut w, 2, v(0), [(0, 0)], None).unwrap();
+    let mut frames = vec![w.written().to_vec()];
+    frames.extend(
+        [
+            Frame::PathAbandon {
+                path_id: two,
+                error_code: v(0),
+            },
+            Frame::PathStatusBackup {
+                path_id: two,
+                sequence: v(0),
+            },
+            Frame::PathStatusAvailable {
+                path_id: two,
+                sequence: v(0),
+            },
+            Frame::PathNewConnectionId {
+                path_id: two,
+                sequence: v(0),
+                retire_prior_to: v(0),
+                cid: ConnectionId::new(&[7; 8]).unwrap(),
+                reset_token: [1; 16],
+            },
+            Frame::PathRetireConnectionId {
+                path_id: two,
+                sequence: v(0),
+            },
+            Frame::PathsBlocked(two),
+            Frame::PathCidsBlocked {
+                path_id: two,
+                next_sequence: v(0),
+            },
+            Frame::MaxPathId(v(0)),
+            Frame::MaxPathId(VarInt::new(1 << 32).unwrap()),
+            // One ID was issued for path 1, so the next has sequence number 1.
+            Frame::PathCidsBlocked {
+                path_id: v(1),
+                next_sequence: v(2),
+            },
+            Frame::PathRetireConnectionId {
+                path_id: v(1),
+                sequence: v(1),
+            },
+        ]
+        .map(encode),
+    );
+    for f in frames {
+        let mut net = MultiNet::connected(2);
+        let now = net.now;
+        net.client.fuzz_receive_frames(now, &f);
+        let code = close_code(&mut net.client, now);
+        assert_eq!(code, Some(PROTOCOL_VIOLATION), "frame {f:02x?}");
+    }
+    // The nearest allowed ones.
+    let fine = [
+        Frame::MaxPathId(v(1)),
+        Frame::PathsBlocked(v(1)),
+        Frame::PathCidsBlocked {
+            path_id: v(1),
+            next_sequence: v(1),
+        },
+    ];
+    let mut net = MultiNet::connected(2);
+    let now = net.now;
+    for f in fine {
+        net.client.fuzz_receive_frames(now, &encode(f));
+    }
+    assert_ne!(close_code(&mut net.client, now), Some(PROTOCOL_VIOLATION));
+}
+
+/// RFC 9000 section 8: whatever the server has to say, an address that has not answered gets three
+/// times what came from it.
+#[test]
+fn a_server_moved_to_an_unvalidated_path_keeps_to_the_amplification_limit() {
+    let mut net = MultiNet::connected(2);
+    let id = net.server().open_stream(crate::Dir::Uni).unwrap();
+    net.server().stream_write(id, &vec![7; 1 << 20]).unwrap();
+    net.links[1].up_s2c = false;
+    let start = net.now;
+    net.client.pending.paths.abandons.insert(0, 0);
+    net.open(false).unwrap();
+    net.run_for(ms(900));
+    let bytes = |c: bool| -> usize {
+        (net.log.iter())
+            .filter(|s| s.link == 1 && s.from_client == c && s.at >= start)
+            .map(|s| s.data.len())
+            .sum()
+    };
+    assert!(bytes(false) > 2 * bytes(true), "it had more to send");
+    assert!(bytes(false) <= 3 * bytes(true));
+}

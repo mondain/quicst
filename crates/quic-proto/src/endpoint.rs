@@ -606,13 +606,19 @@ impl Endpoint {
             e.tokens.push(t);
             reset_tokens.insert(t, h);
         }
+        while let Some(t) = e.conn.poll_retired_peer_token() {
+            reset_tokens.remove(&t);
+            e.tokens.retain(|x| *x != t);
+        }
     }
 
     /// Move a client connection to a new path on purpose: it switches to the peer's next
     /// connection ID and challenges the path. Start sending from the new local address or port
     /// at the same time. Returns false when it cannot (no spare ID yet, handshake unfinished).
     pub fn migrate(&mut self, h: Handle, now: Instant) -> bool {
-        self.conns.get_mut(&h).is_some_and(|e| e.conn.migrate(now))
+        let moved = self.conns.get_mut(&h).is_some_and(|e| e.conn.migrate(now));
+        self.sync_ids(h);
+        moved
     }
 
     /// Next datagram to send, with its destination.
@@ -688,6 +694,7 @@ impl Endpoint {
                 && e.conn.poll_timeout().is_some_and(|t| t <= now)
             {
                 e.conn.handle_timeout(now);
+                self.sync_ids(h);
                 self.touch(h);
             }
             self.refresh_timer(h);

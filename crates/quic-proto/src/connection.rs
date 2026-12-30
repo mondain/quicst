@@ -1,9 +1,15 @@
 //! The connection state machine.
 
+mod multipath;
+
+use multipath::{Lifecycle, PendingPaths, ids_of};
+pub use multipath::{PathError, PathState};
+
 use crate::crypto::{DirKeys, TAG_LEN};
 use crate::path::{
     ECN_TEST_PACKETS, LocalCid, Path, PathIds, PathProbe, Paths, PeerCid, PnState, Rec, RecList,
 };
+use crate::ranges::RangeSet;
 use crate::recvbuf::RecvBuf;
 use crate::sendbuf::SendBuf;
 use crate::tls::Tls;
@@ -32,6 +38,8 @@ const MAX_PENDING_RETIRES: usize = 64;
 const MAX_QUEUED_DATAGRAMS: usize = 1024;
 const MAX_QUEUED_DATAGRAM_BYTES: usize = 1 << 20;
 const MIN_INITIAL: usize = 1200;
+/// Nothing is sent when there is room for less than this.
+const MIN_DATAGRAM: usize = 64;
 
 /// Most paths one connection may use at once, whatever the configuration says.
 const MAX_PATHS: u32 = 8;
@@ -214,6 +222,11 @@ pub enum Event {
     StreamDrained(u64),
     /// A datagram arrived; fetch it with `recv_datagram`.
     DatagramReceived,
+    /// The path with this ID was validated and can carry data (RFC 10069).
+    PathUsable(u32),
+    /// The path with this ID is no longer used: either side abandoned it, giving this error
+    /// code, or it could not be validated.
+    PathClosed(u32, u64),
     /// The connection is over.
     Closed(CloseReason),
 }
@@ -250,7 +263,7 @@ impl std::hash::Hasher for CountHasher {
 pub(crate) type CountBuild = std::hash::BuildHasherDefault<CountHasher>;
 
 #[derive(Default)]
-struct Pending {
+pub(crate) struct Pending {
     ping: bool,
     handshake_done: bool,
     max_data: bool,
@@ -259,10 +272,11 @@ struct Pending {
     max_streams_uni: bool,
     resets: BTreeSet<u64>,
     stop_sendings: BTreeSet<u64>,
-    /// Sequence numbers of our connection IDs to announce.
-    new_cids: Vec<u64>,
-    /// Sequence numbers of the peer's connection IDs to retire.
-    retire: BTreeSet<u64>,
+    /// Path and sequence numbers of our connection IDs to announce.
+    new_cids: Vec<(u32, u64)>,
+    /// Path and sequence numbers of the peer's connection IDs to retire.
+    retire: BTreeSet<(u32, u64)>,
+    pub(crate) paths: PendingPaths,
     /// Address validation tokens to offer the client for a later connection (server).
     new_tokens: Vec<Vec<u8>>,
 }
@@ -280,6 +294,7 @@ impl Pending {
             || !self.new_cids.is_empty()
             || !self.retire.is_empty()
             || !self.new_tokens.is_empty()
+            || self.paths.any()
     }
 }
 
@@ -541,17 +556,24 @@ pub struct Connection {
     new_local_out: VecDeque<ConnectionId>,
     retired_out: VecDeque<ConnectionId>,
     new_peer_tokens: VecDeque<[u8; 16]>,
+    retired_peer_tokens: VecDeque<[u8; 16]>,
     /// NEW_TOKEN tokens received from the server (client).
     received_tokens: VecDeque<Vec<u8>>,
     /// Source address of the datagram being processed.
     cur_from: Option<SocketAddr>,
+    /// Our address it arrived at, if the I/O layer told us.
+    cur_local: Option<SocketAddr>,
+    /// ECN codepoint it arrived with.
+    cur_ecn: u8,
     /// Answer a PATH_CHALLENGE that came from an address that is not our path, alone and there.
-    /// With the size of the datagram it came in, which bounds the answer.
-    probe_reply: Option<([u8; 8], SocketAddr, usize)>,
+    probe_reply: Option<ProbeReply>,
     /// Size of the datagram being processed.
     cur_len: usize,
     reply_only: bool,
+    /// Addresses and ECN codepoint of the datagram `poll_transmit` last returned.
     tx_dest: Option<SocketAddr>,
+    tx_local: Option<SocketAddr>,
+    tx_ecn: u8,
     peer_cid_set: bool,
     pub(crate) spaces: [PnSpace; 3],
     /// Packet number state of the Initial and Handshake spaces; 1-RTT numbers belong to the path.
@@ -560,6 +582,9 @@ pub struct Connection {
     pub(crate) paths: Paths,
     /// Slot of the path that carries everything not tied to one path.
     main: usize,
+    pub(crate) life: Lifecycle,
+    /// The peer's address during the handshake.
+    handshake_addr: Option<SocketAddr>,
     pub(crate) peer: Option<TransportParams>,
     /// Both sides offered multipath.
     multipath: bool,
@@ -574,7 +599,7 @@ pub struct Connection {
     bytes_recv: u64,
     bytes_sent: u64,
     events: VecDeque<Event>,
-    pending: Pending,
+    pub(crate) pending: Pending,
     /// Scratch copies of the acked and lost packets, reused across acknowledgements.
     scratch_acked: Vec<SentPacket>,
     scratch_lost: Vec<SentPacket>,
@@ -600,7 +625,7 @@ pub struct Connection {
     datagrams_out: VecDeque<Vec<u8>>,
     datagrams_out_bytes: usize,
     // timers and close
-    last_activity: Instant,
+    pub(crate) last_activity: Instant,
     /// When the connection was created, for the handshake deadline.
     created: Instant,
     eliciting_since_activity: bool,
@@ -616,6 +641,24 @@ pub struct Connection {
 }
 
 type Fail = (u64, &'static str);
+
+/// An answer to a PATH_CHALLENGE that did not come from the path's own address.
+#[derive(Clone, Copy)]
+struct ProbeReply {
+    slot: usize,
+    data: [u8; 8],
+    to: SocketAddr,
+    from: Option<SocketAddr>,
+    /// Size of the datagram the challenge came in, which bounds the answer.
+    len: usize,
+}
+
+fn new_recovery(cfg: &Config, side: Side, mtu: usize) -> Recovery<AnyController> {
+    let mut c = RecConfig::default();
+    c.max_datagram_size = mtu as u64;
+    c.is_server = side == Side::Server;
+    Recovery::new(c, AnyController::new(cfg.congestion_control, mtu as u64))
+}
 
 fn level_type(i: usize) -> PacketType {
     [
@@ -746,16 +789,7 @@ impl Connection {
         now: Instant,
     ) -> Self {
         let mtu = cfg.max_udp_payload.max(MIN_INITIAL);
-        let rec_cfg = {
-            let mut c = RecConfig::default();
-            c.max_datagram_size = mtu as u64;
-            c.is_server = side == Side::Server;
-            c
-        };
-        let recovery = Recovery::new(
-            rec_cfg,
-            AnyController::new(cfg.congestion_control, mtu as u64),
-        );
+        let recovery = new_recovery(&cfg, side, mtu);
         let mut c = Self {
             side,
             state: State::Handshake,
@@ -774,12 +808,17 @@ impl Connection {
             new_local_out: VecDeque::new(),
             retired_out: VecDeque::new(),
             new_peer_tokens: VecDeque::new(),
+            retired_peer_tokens: VecDeque::new(),
             received_tokens: VecDeque::new(),
             cur_from: None,
+            cur_local: None,
+            cur_ecn: 0,
             probe_reply: None,
             cur_len: 0,
             reply_only: false,
             tx_dest: None,
+            tx_local: None,
+            tx_ecn: ecn::NOT_ECT,
             peer_cid_set: false,
             spaces: [PnSpace::new(), PnSpace::new(), PnSpace::new()],
             hs_pn: [PnState::new(), PnState::new()],
@@ -791,6 +830,8 @@ impl Connection {
                 cfg.ecn,
             )),
             main: 0,
+            life: Lifecycle::default(),
+            handshake_addr: None,
             peer: None,
             multipath: false,
             max_path_id_local: path_limit(&cfg).unwrap_or(0),
@@ -979,6 +1020,24 @@ impl Connection {
         self.handle_datagram_inner(now, data);
     }
 
+    /// Like [`Connection::handle_datagram_from_ecn`], also giving the local address the datagram
+    /// arrived at. Needed once a connection has paths from several local addresses.
+    pub fn handle_datagram_on(
+        &mut self,
+        now: Instant,
+        local: Option<SocketAddr>,
+        from: SocketAddr,
+        ecn_bits: u8,
+        data: &mut [u8],
+    ) {
+        if self.paths[0].local.is_none() {
+            self.paths[0].local = local;
+        }
+        self.cur_local = local;
+        self.handle_datagram_from_ecn(now, from, ecn_bits, data);
+        self.cur_local = None;
+    }
+
     /// Like [`Connection::handle_datagram`], also telling the connection where the datagram came
     /// from. A packet that authenticates and is the newest non-probing one from a new address
     /// moves the connection to that address, subject to path validation (RFC 9000 section 9);
@@ -999,12 +1058,7 @@ impl Connection {
         self.stats.datagrams_recv += 1;
         self.bytes_recv += data.len() as u64;
         self.cur_len = data.len();
-        if self.cur_from.is_some()
-            && self.cur_from == self.paths[0].remote
-            && let Some(p) = self.paths[0].probe.as_mut()
-        {
-            p.recv += data.len() as u64;
-        }
+        let total = data.len();
         let mut off = 0;
         while off < data.len() {
             let pkt = &mut data[off..];
@@ -1013,6 +1067,7 @@ impl Connection {
                 break;
             };
             let (ty, pn_offset, plen, scid) = (h.packet_type, h.pn_offset, h.packet_len, h.scid);
+            let dcid = h.dcid;
             let i = match ty {
                 PacketType::Initial => 0,
                 PacketType::Handshake => 1,
@@ -1049,7 +1104,28 @@ impl Connection {
                     continue;
                 }
             };
-            self.recv_packet(0, now, i, &mut pkt[..plen], pn_offset, scid);
+            let (pi, new_path) = match i {
+                2 => match self.route(dcid, now) {
+                    Some(found) => found,
+                    None => {
+                        self.stats.dropped_packets += 1;
+                        off += plen;
+                        continue;
+                    }
+                },
+                _ => (0, false),
+            };
+            if off == 0
+                && self.cur_from.is_some()
+                && self.cur_from == self.paths[pi].remote
+                && let Some(p) = self.paths[pi].probe.as_mut()
+            {
+                p.recv += total as u64;
+            }
+            self.recv_packet(pi, now, i, &mut pkt[..plen], pn_offset, scid);
+            if new_path {
+                self.settle_new_path(pi, now, total);
+            }
             if self.state == State::Closed {
                 return;
             }
@@ -1185,9 +1261,14 @@ impl Connection {
         self.ku.next_update_at = None;
     }
 
-    /// The largest probe timeout of all paths.
-    fn largest_pto(&self) -> Duration {
-        self.paths[0].recovery.pto_duration()
+    /// The largest probe timeout of the open paths, or of the last one that was open.
+    pub(crate) fn largest_pto(&self) -> Duration {
+        self.paths
+            .slots()
+            .filter(|&s| self.paths[s].closing.is_none())
+            .map(|s| self.paths[s].recovery.pto_duration())
+            .max()
+            .unwrap_or_else(|| self.paths[self.main].recovery.pto_duration())
     }
 
     /// Packets sent with the current key against what the cipher and our settings allow: start
@@ -1363,10 +1444,14 @@ impl Connection {
             && newest
             && non_probing
             && self.handshake_done
+            && self.paths[pi].closing.is_none()
             && let Some(from) = self.cur_from
-            && self.paths[pi].remote != Some(from)
         {
-            self.on_path_change(pi, now, from, data_len);
+            // Answer from the address the client now sends to.
+            self.paths[pi].local = self.cur_local.or(self.paths[pi].local);
+            if self.paths[pi].remote != Some(from) {
+                self.on_path_change(pi, now, from, data_len);
+            }
         }
         self.register_received(pi, i, pn, eliciting, now);
         if let Some((code, why)) = failure {
@@ -1381,12 +1466,13 @@ impl Connection {
         if self.is_closed() || !self.handshake_done {
             return;
         }
-        let pn = self.paths[0].pn.largest_recv.map_or(0, |l| l + 1);
-        self.on_payload(0, now, 2, pn, payload, payload.len() + 30);
+        let pi = self.main;
+        let pn = self.paths[pi].pn.largest_recv.map_or(0, |l| l + 1);
+        self.on_payload(pi, now, 2, pn, payload, payload.len() + 30);
     }
 
     fn register_received(&mut self, pi: usize, i: usize, pn: u64, eliciting: bool, now: Instant) {
-        let ecn_bits = self.paths[pi].ecn.rx;
+        let ecn_bits = self.cur_ecn;
         self.pn_mut(pi, i)
             .register(pn, eliciting, ecn_bits, i < 2, now);
     }
@@ -1400,10 +1486,12 @@ impl Connection {
         self.hs_pn.get_mut(i).unwrap_or(&mut self.paths[pi].pn)
     }
 
-    /// An ACK for packets of level `i` (at level 2, of path 0).
+    /// An ACK for packets of level `i` sent on the path in slot `pi`, which came on the one in
+    /// slot `via`.
     fn on_ack_frame(
         &mut self,
         pi: usize,
+        via: usize,
         now: Instant,
         i: usize,
         a: AckFrame<'_>,
@@ -1441,9 +1529,10 @@ impl Connection {
                 .map_or(largest, |l| l.max(largest)),
         );
         let ce_inc = i == 2 && self.ecn_counts_increased_ce(pi, a.ecn);
-        self.paths[pi]
-            .recovery
-            .on_ack_received(RSpace::ALL[i], ranges, delay, ce_inc, now);
+        // An ACK that took another way back measures neither path. It is better than nothing.
+        let recovery = &mut self.paths[pi].recovery;
+        let sample = pi == via || !recovery.rtt().has_sample();
+        recovery.on_ack_received_with(RSpace::ALL[i], ranges, delay, ce_inc, sample, now);
         if i == 2 {
             self.ecn_validate(pi, a.ecn);
             self.on_key_update_acked(pi, now);
@@ -1513,14 +1602,60 @@ impl Connection {
         }
         match frame {
             Frame::Padding(_) | Frame::Ping => {}
-            Frame::Ack(a) => self.on_ack_frame(pi, now, i, a)?,
-            Frame::PathAck { path_id, ack } => match path_id.get() {
-                0 => self.on_ack_frame(pi, now, i, ack)?,
-                n if n > u64::from(self.max_path_id_local) => {
-                    return Err((PROTOCOL_VIOLATION, "path ID above the limit"));
+            Frame::Ack(a) => {
+                let slot = if i < 2 { Some(0) } else { self.paths.find(0) };
+                if let Some(slot) = slot {
+                    self.on_ack_frame(slot, pi, now, i, a)?;
                 }
-                _ => {} // no such path (any more)
-            },
+            }
+            Frame::PathAck { path_id, ack } => {
+                let id = self.checked_path(path_id)?;
+                if let Some(slot) = self.paths.find(id) {
+                    self.on_ack_frame(slot, pi, now, i, ack)?;
+                }
+            }
+            Frame::PathAbandon {
+                path_id,
+                error_code,
+            } => {
+                let id = self.checked_path(path_id)?;
+                self.on_path_abandon(now, id, error_code.get());
+            }
+            Frame::PathStatusBackup { path_id, sequence } => {
+                let id = self.checked_path(path_id)?;
+                self.on_path_status(id, sequence.get(), true);
+            }
+            Frame::PathStatusAvailable { path_id, sequence } => {
+                let id = self.checked_path(path_id)?;
+                self.on_path_status(id, sequence.get(), false);
+            }
+            Frame::PathNewConnectionId {
+                path_id,
+                sequence,
+                retire_prior_to,
+                cid,
+                reset_token,
+            } => {
+                let id = self.checked_path(path_id)?;
+                let (seq, prior) = (sequence.get(), retire_prior_to.get());
+                self.on_new_connection_id(id, seq, prior, cid, reset_token)?;
+            }
+            Frame::PathRetireConnectionId { path_id, sequence } => {
+                let id = self.checked_path(path_id)?;
+                self.on_retire_connection_id(id, sequence.get())?;
+            }
+            Frame::MaxPathId(max) => self.on_max_path_id(max.get())?,
+            // MAX_PATH_ID is repeated until it arrives, so there is nothing to do.
+            Frame::PathsBlocked(max) => {
+                self.checked_path(max)?;
+            }
+            Frame::PathCidsBlocked {
+                path_id,
+                next_sequence,
+            } => {
+                let id = self.checked_path(path_id)?;
+                self.on_path_cids_blocked(id, next_sequence.get())?;
+            }
             Frame::Crypto { offset, data } => {
                 let sp = &mut self.spaces[i];
                 if offset.get() + data.len() as u64
@@ -1614,14 +1749,25 @@ impl Connection {
                 retire_prior_to,
                 cid,
                 reset_token,
-            } => {
-                self.on_new_connection_id(sequence.get(), retire_prior_to.get(), cid, reset_token)?
-            }
-            Frame::RetireConnectionId(seq) => self.on_retire_connection_id(seq.get())?,
+            } => self.on_new_connection_id(
+                0,
+                sequence.get(),
+                retire_prior_to.get(),
+                cid,
+                reset_token,
+            )?,
+            Frame::RetireConnectionId(seq) => self.on_retire_connection_id(0, seq.get())?,
             Frame::PathChallenge(d) => match (self.cur_from, self.paths[pi].remote) {
+                _ if self.paths[pi].closing.is_some() => {} // nothing is sent there any more
                 (Some(from), Some(path)) if from != path => {
                     // Probing from another address: answer there, not on our path.
-                    self.probe_reply = Some((d, from, self.cur_len));
+                    self.probe_reply = Some(ProbeReply {
+                        slot: pi,
+                        data: d,
+                        to: from,
+                        from: self.cur_local,
+                        len: self.cur_len,
+                    });
                 }
                 _ => self.paths[pi].response = Some(d),
             },
@@ -1636,6 +1782,8 @@ impl Connection {
                         if let Some(p) = self.paths[pi].probe.as_mut() {
                             p.size_only = true;
                         }
+                    } else {
+                        self.on_validated(pi);
                     }
                 }
             }
@@ -2081,6 +2229,7 @@ impl Connection {
                     PeerCid {
                         seq: 1,
                         cid: pa.cid,
+                        token: Some(pa.reset_token),
                     },
                 );
                 self.new_peer_tokens.push_back(pa.reset_token);
@@ -2088,6 +2237,8 @@ impl Connection {
             }
         }
         self.peer_reset_token = p.stateless_reset_token;
+        self.paths[0].ids.dcid_token = p.stateless_reset_token;
+        self.handshake_addr = self.paths[0].remote;
         let v = |x: Option<VarInt>| x.map_or(0, VarInt::get);
         self.send_max_data = v(p.initial_max_data);
         self.peer_max_streams = [v(p.initial_max_streams_bidi), v(p.initial_max_streams_uni)];
@@ -2298,14 +2449,23 @@ impl Connection {
             Rec::MaxStreams(Dir::Bi) => self.pending.max_streams_bidi = true,
             Rec::MaxStreams(Dir::Uni) => self.pending.max_streams_uni = true,
             Rec::HandshakeDone => self.pending.handshake_done = true,
-            Rec::NewCid(seq) => {
-                if self.paths[pi].ids.local_cids.iter().any(|c| c.seq == seq) {
-                    self.pending.new_cids.push(seq);
+            Rec::NewCid(path, seq) => {
+                if let Some(ids) = ids_of(&mut self.paths, &mut self.life, path)
+                    && ids.local_cids.iter().any(|c| c.seq == seq)
+                {
+                    self.pending.new_cids.push((path, seq));
                 }
             }
-            Rec::RetireCid(seq) => {
-                self.pending.retire.insert(seq);
+            Rec::RetireCid(path, seq) => {
+                if ids_of(&mut self.paths, &mut self.life, path).is_some() {
+                    self.pending.retire.insert((path, seq));
+                }
             }
+            Rec::PathAbandon { id, code } => {
+                self.pending.paths.abandons.insert(id, code);
+            }
+            Rec::PathStatus { id, seq } => self.on_status_lost(id, seq),
+            Rec::MaxPathId => self.pending.paths.max_path_id = true,
             Rec::MtuProbe(size) => {
                 // The probe did not get through: the path takes less than `size`. Loss recovery
                 // knows it was a probe and has left the congestion window alone.
@@ -2336,14 +2496,31 @@ impl Connection {
         if self.matches_closing() {
             return t;
         }
-        min(self.paths[0].recovery.loss_detection_timer());
-        min(self.paths[0].pacer_wake);
-        if let Some(p) = &self.paths[0].probe {
-            min(Some(p.resend_at.min(p.deadline)));
+        // An ACK that cannot be sent for want of amplification budget must not keep waking us.
+        let can_send = |s: usize| self.amplification_budget(s) >= MIN_DATAGRAM;
+        for s in self.paths.slots() {
+            let p = &self.paths[s];
+            if let Some(c) = &p.closing {
+                // Its last packets are acknowledged on the path in use, if there is one.
+                if s != self.main {
+                    min(Some(c.drop_at));
+                    min(p.pn.ack_deadline.filter(|_| can_send(self.main)));
+                }
+                continue;
+            }
+            min(p.recovery.loss_detection_timer());
+            min(p.pacer_wake);
+            if let Some(p) = &p.probe {
+                min(Some(p.resend_at.min(p.deadline)));
+            }
+            if s == 0 || can_send(s) {
+                min(p.pn.ack_deadline);
+            }
         }
-        for i in 0..3 {
-            min(self.pn(0, i).ack_deadline);
+        for pn in &self.hs_pn {
+            min(pn.ack_deadline);
         }
+        min(self.life.no_path_deadline);
         if !self.idle.is_zero() {
             min(Some(self.idle_deadline()));
         }
@@ -2369,7 +2546,7 @@ impl Connection {
     }
 
     fn idle_deadline(&self) -> Instant {
-        let pto3 = self.paths[0].recovery.pto_duration() * 3;
+        let pto3 = self.largest_pto() * 3;
         self.last_activity + self.idle.max(pto3)
     }
 
@@ -2388,17 +2565,16 @@ impl Connection {
         if self.matches_closing() {
             return;
         }
-        let path = &mut self.paths[0];
-        if let Some(p) = path.probe.as_mut() {
-            if now >= p.deadline {
-                // The new path did not answer: back to the one that worked, if there was one.
-                path.probe = None;
-                if let Some(prev) = path.prev_addr.take().or(path.fallback_addr.take()) {
-                    path.remote = Some(prev);
-                }
-            } else if now >= p.resend_at {
-                path.challenge = Some(p.challenge);
-                p.resend_at = (now + path.recovery.pto_duration()).min(p.deadline);
+        if self.life.no_path_deadline.is_some_and(|t| now >= t) {
+            self.close_without_path(now);
+            return;
+        }
+        let mut from = 0;
+        while let Some(s) = self.paths.next_slot(from) {
+            from = s + 1;
+            self.on_path_timers(s, now);
+            if self.matches_closing() {
+                return;
             }
         }
         if self.handshake_deadline().is_some_and(|d| now >= d) {
@@ -2426,33 +2602,68 @@ impl Connection {
         if self.keep_alive_deadline().is_some_and(|t| now >= t) {
             self.pending.ping = true;
         }
-        if self.paths[0]
-            .recovery
-            .loss_detection_timer()
-            .is_some_and(|t| now >= t)
-        {
-            match self.paths[0].recovery.on_timeout(now) {
-                TimeoutAction::LossDetected => self.after_ack_or_loss(0),
-                TimeoutAction::Probe { space, count } => {
-                    self.check_pmtu_black_hole(0, now);
-                    // Probe timeouts with marked packets outstanding and none ever acked: the
-                    // marks may be what the path drops. Send unmarked from now on.
-                    if self.paths[0].ecn.status == EcnStatus::Testing
-                        && self.paths[0].ecn.sent > 0
-                        && self.paths[0].ecn.acked == 0
-                        && self.paths[0].recovery.pto_count() >= 2
-                    {
-                        self.paths[0].ecn.status = EcnStatus::Failed;
-                    }
-                    let i = space as usize;
-                    self.pn_mut(0, i).probe = count;
-                    if i < 2 {
-                        self.spaces[i].crypto_tx.requeue_unacked();
-                    }
-                }
-                TimeoutAction::None => {}
-                _ => {}
+        let mut from = 0;
+        while let Some(s) = self.paths.next_slot(from) {
+            from = s + 1;
+            if self.paths[s].closing.is_none() {
+                self.on_loss_timer(s, now);
             }
+        }
+    }
+
+    /// Path validation and the end of a closing path.
+    fn on_path_timers(&mut self, pi: usize, now: Instant) {
+        let main = pi == self.main;
+        let path = &mut self.paths[pi];
+        if let Some(c) = &path.closing {
+            if now >= c.drop_at && !main {
+                self.drop_path(pi);
+            }
+            return;
+        }
+        let Some(p) = path.probe.as_mut() else {
+            return;
+        };
+        if now >= p.deadline {
+            path.probe = None;
+            if !path.validated {
+                self.on_validation_failed(pi, now);
+            } else if let Some(prev) = path.prev_addr.take().or(path.fallback_addr.take()) {
+                // The new address did not answer: back to the one that worked.
+                path.remote = Some(prev);
+            }
+        } else if now >= p.resend_at {
+            path.challenge = Some(p.challenge);
+            p.resend_at = (now + path.recovery.pto_duration()).min(p.deadline);
+        }
+    }
+
+    fn on_loss_timer(&mut self, pi: usize, now: Instant) {
+        let timer = self.paths[pi].recovery.loss_detection_timer();
+        if timer.is_none_or(|t| now < t) {
+            return;
+        }
+        match self.paths[pi].recovery.on_timeout(now) {
+            TimeoutAction::LossDetected => self.after_ack_or_loss(pi),
+            TimeoutAction::Probe { space, count } => {
+                self.check_pmtu_black_hole(pi, now);
+                // Probe timeouts with marked packets outstanding and none ever acked: the
+                // marks may be what the path drops. Send unmarked from now on.
+                let path = &mut self.paths[pi];
+                if path.ecn.status == EcnStatus::Testing
+                    && path.ecn.sent > 0
+                    && path.ecn.acked == 0
+                    && path.recovery.pto_count() >= 2
+                {
+                    path.ecn.status = EcnStatus::Failed;
+                }
+                let i = space as usize;
+                self.pn_mut(pi, i).probe = count;
+                if i < 2 {
+                    self.spaces[i].crypto_tx.requeue_unacked();
+                }
+            }
+            _ => {}
         }
     }
 
@@ -2476,7 +2687,7 @@ impl Connection {
         self.state = State::Closing;
         self.forget_shared_buffers();
         self.close_pending = true;
-        self.close_deadline = Some(now + self.paths[0].recovery.pto_duration() * 3);
+        self.close_deadline = Some(now + self.largest_pto() * 3);
     }
 
     // ---- connection IDs and paths ---------------------------------------------------------
@@ -2489,18 +2700,33 @@ impl Connection {
         let limit = peer
             .effective_active_connection_id_limit()
             .min(self.cfg.active_cid_limit.max(2));
-        while (self.paths[0].ids.local_cids.len() as u64) < limit {
+        let open: Vec<(u32, u64)> = (self.paths.slots())
+            .map(|s| (self.paths[s].id, self.cids_wanted(s, limit)))
+            .collect();
+        for (id, want) in open {
+            self.issue_path_cids(id, want);
+        }
+        self.issue_unopened_cids();
+    }
+
+    /// Give the peer connection IDs for path `id` until it holds `want`.
+    fn issue_path_cids(&mut self, id: u32, want: u64) {
+        let Some(ids) = ids_of(&mut self.paths, &mut self.life, id) else {
+            return;
+        };
+        while (ids.local_cids.len() as u64) < want {
             let cid = random_cid(self.cfg.cid_len, self.cfg.cid_shard);
-            let seq = self.paths[0].ids.next_cid_seq;
-            self.paths[0].ids.next_cid_seq += 1;
-            self.paths[0].ids.local_cids.push(LocalCid { seq, cid });
+            let seq = ids.next_cid_seq;
+            ids.next_cid_seq += 1;
+            ids.local_cids.push(LocalCid { seq, cid });
             self.new_local_out.push_back(cid);
-            self.pending.new_cids.push(seq);
+            self.pending.new_cids.push((id, seq));
         }
     }
 
     fn on_new_connection_id(
         &mut self,
+        path: u32,
         seq: u64,
         retire_prior_to: u64,
         cid: ConnectionId,
@@ -2509,21 +2735,19 @@ impl Connection {
         if retire_prior_to > seq {
             return Err((FRAME_ENCODING_ERROR, "retire_prior_to above sequence"));
         }
-        if self.paths[0].ids.dcid.is_empty() {
+        let Some(ids) = ids_of(&mut self.paths, &mut self.life, path) else {
+            return Ok(()); // the path was abandoned
+        };
+        if ids.dcid_seq.is_some() && ids.dcid.is_empty() {
             return Err((
                 PROTOCOL_VIOLATION,
                 "NEW_CONNECTION_ID with a zero-length ID",
             ));
         }
-        let known = if seq == self.paths[0].ids.dcid_seq {
-            Some(self.paths[0].ids.dcid)
+        let known = if ids.dcid_seq == Some(seq) {
+            Some(ids.dcid)
         } else {
-            self.paths[0]
-                .ids
-                .peer_cids
-                .iter()
-                .find(|c| c.seq == seq)
-                .map(|c| c.cid)
+            ids.peer_cids.iter().find(|c| c.seq == seq).map(|c| c.cid)
         };
         if let Some(c) = known {
             return if c == cid {
@@ -2532,66 +2756,58 @@ impl Connection {
                 Err((PROTOCOL_VIOLATION, "sequence number reused for another ID"))
             };
         }
-        if seq < self.paths[0].ids.retire_prior_to_seen {
+        if seq < ids.retire_prior_to_seen {
             // Already retired by an earlier frame: just retire it again.
             if self.pending.retire.len() >= MAX_PENDING_RETIRES {
                 return Err((CONNECTION_ID_LIMIT_ERROR, "too many retired connection IDs"));
             }
-            self.pending.retire.insert(seq);
+            self.pending.retire.insert((path, seq));
             return Ok(());
         }
         // Frames that keep arriving with ever-higher sequence numbers are bounded too: the live
         // IDs are capped below, but a peer could cycle them through retire_prior_to forever.
-        self.paths[0].ids.ncid_frames += 1;
-        if self.paths[0].ids.ncid_frames > 64 + 16 * self.cfg.active_cid_limit {
+        ids.ncid_frames += 1;
+        if ids.ncid_frames > 64 + 16 * self.cfg.active_cid_limit {
             return Err((
                 CONNECTION_ID_LIMIT_ERROR,
                 "too many NEW_CONNECTION_ID frames",
             ));
         }
-        let at = self.paths[0].ids.peer_cids.partition_point(|c| c.seq < seq);
-        self.paths[0].ids.peer_cids.insert(at, PeerCid { seq, cid });
-        self.new_peer_tokens.push_back(token);
-        if retire_prior_to > self.paths[0].ids.retire_prior_to_seen {
-            self.paths[0].ids.retire_prior_to_seen = retire_prior_to;
-            let retired: Vec<u64> = self.paths[0]
-                .ids
-                .peer_cids
-                .iter()
-                .filter(|c| c.seq < retire_prior_to)
-                .map(|c| c.seq)
-                .collect();
-            self.paths[0]
-                .ids
-                .peer_cids
-                .retain(|c| c.seq >= retire_prior_to);
-            self.pending.retire.extend(retired);
-            if self.paths[0].ids.dcid_seq < retire_prior_to {
-                self.pending.retire.insert(self.paths[0].ids.dcid_seq);
-                let next = self.paths[0].ids.peer_cids.remove(0);
-                self.paths[0].ids.dcid = next.cid;
-                self.paths[0].ids.dcid_seq = next.seq;
+        let at = ids.peer_cids.partition_point(|c| c.seq < seq);
+        let token = Some(token);
+        ids.peer_cids.insert(at, PeerCid { seq, cid, token });
+        self.new_peer_tokens.extend(token);
+        if retire_prior_to > ids.retire_prior_to_seen {
+            ids.retire_prior_to_seen = retire_prior_to;
+            let keep = ids.peer_cids.partition_point(|c| c.seq < retire_prior_to);
+            for c in ids.peer_cids.drain(..keep) {
+                self.pending.retire.insert((path, c.seq));
+                self.retired_peer_tokens.extend(c.token);
+            }
+            if ids.dcid_seq.is_some_and(|s| s < retire_prior_to) {
+                let (seq, token) = ids.switch_to(0);
+                self.pending.retire.extend(seq.map(|s| (path, s)));
+                self.retired_peer_tokens.extend(token);
             }
         }
-        if self.paths[0].ids.peer_cids.len() as u64 + 1 > self.cfg.active_cid_limit.max(2) {
+        let held = ids.peer_cids.len() as u64 + u64::from(ids.dcid_seq.is_some());
+        if held > self.cfg.active_cid_limit.max(2) {
             return Err((CONNECTION_ID_LIMIT_ERROR, "too many connection IDs"));
         }
         Ok(())
     }
 
-    fn on_retire_connection_id(&mut self, seq: u64) -> Result<(), Fail> {
-        if seq >= self.paths[0].ids.next_cid_seq {
+    fn on_retire_connection_id(&mut self, path: u32, seq: u64) -> Result<(), Fail> {
+        let Some(ids) = ids_of(&mut self.paths, &mut self.life, path) else {
+            return Ok(()); // the path was abandoned
+        };
+        if seq >= ids.next_cid_seq {
             return Err((PROTOCOL_VIOLATION, "retiring a connection ID never issued"));
         }
-        if let Some(at) = self.paths[0]
-            .ids
-            .local_cids
-            .iter()
-            .position(|c| c.seq == seq)
-        {
-            let gone = self.paths[0].ids.local_cids.remove(at);
+        if let Some(at) = ids.local_cids.iter().position(|c| c.seq == seq) {
+            let gone = ids.local_cids.remove(at);
             self.retired_out.push_back(gone.cid);
-            self.pending.new_cids.retain(|s| *s != seq);
+            self.pending.new_cids.retain(|c| *c != (path, seq));
             self.issue_cids();
         }
         Ok(())
@@ -2602,11 +2818,16 @@ impl Connection {
         if self.paths[pi].ids.peer_cids.is_empty() {
             return false;
         }
-        let next = self.paths[pi].ids.peer_cids.remove(0);
-        self.pending.retire.insert(self.paths[pi].ids.dcid_seq);
-        self.paths[pi].ids.dcid = next.cid;
-        self.paths[pi].ids.dcid_seq = next.seq;
+        self.switch_dcid(pi, 0);
         true
+    }
+
+    /// Use spare connection ID `at` on the path in slot `pi` and retire the one it replaces.
+    fn switch_dcid(&mut self, pi: usize, at: usize) {
+        let p = &mut self.paths[pi];
+        let (seq, token) = p.ids.switch_to(at);
+        self.pending.retire.extend(seq.map(|s| (p.id, s)));
+        self.retired_peer_tokens.extend(token);
     }
 
     fn start_path_probe(&mut self, pi: usize, now: Instant, recv: u64) {
@@ -2659,10 +2880,7 @@ impl Connection {
         let Some(i) = self.paths[0].ids.peer_cids.iter().position(|c| c.seq == 1) else {
             return;
         };
-        let next = self.paths[0].ids.peer_cids.remove(i);
-        self.pending.retire.insert(self.paths[0].ids.dcid_seq);
-        self.paths[0].ids.dcid = next.cid;
-        self.paths[0].ids.dcid_seq = next.seq;
+        self.switch_dcid(0, i);
         self.paths[0].fallback_addr = self.paths[0].remote;
         self.paths[0].remote = Some(target);
         self.paths[0].recovery.on_path_change(now);
@@ -2671,12 +2889,14 @@ impl Connection {
 
     /// Move to a fresh path on purpose (client): use the next connection ID the peer gave us and
     /// challenge the path. The caller starts sending from a different local address or port.
-    /// Returns false if no spare connection ID or the handshake is not finished.
+    /// Returns false if there is no spare connection ID, the handshake is not finished or the
+    /// server forbids it. With multipath this moves the path the connection started on.
     pub fn migrate(&mut self, now: Instant) -> bool {
         if !self.confirmed || self.state != State::Established || self.paths[0].probe.is_some() {
             return false;
         }
-        if !self.rotate_dcid(0) {
+        let open = self.paths.find(0) == Some(0) && self.paths[0].closing.is_none();
+        if !open || self.move_forbidden(self.paths[0].remote) || !self.rotate_dcid(0) {
             return false;
         }
         // The new local address is a new path as far as measurements go.
@@ -2698,6 +2918,12 @@ impl Connection {
     /// Destination of the datagram `poll_transmit` just produced.
     pub fn tx_dest(&self) -> Option<SocketAddr> {
         self.tx_dest
+    }
+
+    /// Local address to send the datagram `poll_transmit` just produced from; `None` if the
+    /// I/O layer never named one.
+    pub fn tx_local(&self) -> Option<SocketAddr> {
+        self.tx_local
     }
 
     /// A connection ID we issued, to route to this connection.
@@ -2733,6 +2959,12 @@ impl Connection {
     /// A stateless reset token the peer announced for one of its connection IDs.
     pub fn poll_new_peer_token(&mut self) -> Option<[u8; 16]> {
         self.new_peer_tokens.pop_front()
+    }
+
+    /// A stateless reset token that no longer counts, because its connection ID was retired: a
+    /// datagram ending in it must not close the connection (RFC 9000 section 10.3.1).
+    pub fn poll_retired_peer_token(&mut self) -> Option<[u8; 16]> {
+        self.retired_peer_tokens.pop_front()
     }
 
     /// Account for bytes sent: the connection total and, on an unvalidated path, that path.
@@ -2824,7 +3056,7 @@ impl Connection {
         self.state = State::Draining;
         self.forget_shared_buffers();
         self.close = Some(reason);
-        self.close_deadline = Some(now + self.paths[0].recovery.pto_duration() * 3);
+        self.close_deadline = Some(now + self.largest_pto() * 3);
     }
 
     /// A closing connection sends no more stream data, so the buffers applications shared with it
@@ -3112,9 +3344,11 @@ impl Connection {
                 .saturating_sub(self.bytes_sent)
                 .min(usize::MAX as u64) as usize
         };
-        match &self.paths[pi].probe {
-            // Probing a path the peer moved to: three times what it sent from there.
-            Some(p) if self.paths[pi].prev_addr.is_some() => {
+        let path = &self.paths[pi];
+        let new = !path.validated && self.side == Side::Server;
+        match &path.probe {
+            // Probing a path the peer opened or moved to: three times what it sent from there.
+            Some(p) if (new && !p.size_only) || path.prev_addr.is_some() => {
                 conn.min((3 * p.recv).saturating_sub(p.sent).min(usize::MAX as u64) as usize)
             }
             _ => conn,
@@ -3124,34 +3358,47 @@ impl Connection {
     /// Answer a PATH_CHALLENGE that arrived from an address other than our path, in a packet of
     /// its own sent back there (RFC 9000 section 8.2.2).
     fn try_path_reply(&mut self, now: Instant, buf: &mut [u8]) -> Option<usize> {
-        let (d, to, len) = self.probe_reply?;
+        let reply = self.probe_reply.take()?;
         if self.state != State::Established || self.spaces[2].send.is_none() {
-            self.probe_reply = None;
             return None;
         }
-        self.probe_reply = None;
-        self.paths[0].response = Some(d);
+        let pi = reply.slot;
+        self.paths[pi].response = Some(reply.data);
         self.reply_only = true;
         // The connection may have moved to that address since: then its budget counts.
-        let on_path = self.paths[0].remote == Some(to);
+        let on_path = self.paths[pi].remote == Some(reply.to);
         let budget = if on_path {
-            self.amplification_budget(0)
+            self.amplification_budget(pi)
         } else {
-            3 * len
+            3 * reply.len
         };
-        let size = self.paths[0].mtu.min(buf.len()).min(budget);
+        let size = self.paths[pi].mtu.min(buf.len()).min(budget);
         let pad = (size >= MIN_INITIAL).then_some(MIN_INITIAL);
-        let n = self.write_packet(0, 2, &mut buf[..size], now, pad);
+        let n = self.write_packet(pi, 2, &mut buf[..size], now, pad);
         self.reply_only = false;
         let n = n?;
-        self.tx_dest = Some(to);
+        self.set_tx(pi);
+        self.tx_dest = Some(reply.to);
+        self.tx_local = reply.from.or(self.tx_local);
         if on_path {
-            self.note_sent(0, n);
+            self.note_sent(pi, n);
         } else {
             self.bytes_sent += n as u64;
         }
         self.stats.datagrams_sent += 1;
         Some(n)
+    }
+
+    /// Where, from where and with which ECN codepoint the datagram just built goes out.
+    fn set_tx(&mut self, pi: usize) {
+        let p = &self.paths[pi];
+        self.tx_dest = p.remote;
+        self.tx_local = p.local;
+        self.tx_ecn = if p.ecn.marking {
+            ecn::ECT0
+        } else {
+            ecn::NOT_ECT
+        };
     }
 
     /// Send application data in a 0-RTT packet (client, before 1-RTT keys exist).
@@ -3303,7 +3550,7 @@ impl Connection {
 
     /// ECN codepoint to put on the datagram the last [`Connection::poll_transmit`] returned.
     pub fn tx_ecn(&self) -> u8 {
-        self.paths[0].ecn.tx
+        self.tx_ecn
     }
 
     /// CE marks the peer has reported on our packets.
@@ -3320,16 +3567,16 @@ impl Connection {
         ecn_bits: u8,
         data: &mut [u8],
     ) {
-        self.paths[0].ecn.rx = ecn_bits & 3;
+        self.cur_ecn = ecn_bits & 3;
         self.handle_datagram_from(now, from, data);
-        self.paths[0].ecn.rx = 0;
+        self.cur_ecn = 0;
     }
 
     /// Like [`Connection::handle_datagram`], with the datagram's ECN codepoint.
     pub fn handle_datagram_ecn(&mut self, now: Instant, ecn_bits: u8, data: &mut [u8]) {
-        self.paths[0].ecn.rx = ecn_bits & 3;
+        self.cur_ecn = ecn_bits & 3;
         self.handle_datagram(now, data);
-        self.paths[0].ecn.rx = 0;
+        self.cur_ecn = 0;
     }
 
     /// Consecutive probe timeouts after the datagram size was raised suggest the path now drops
@@ -3370,6 +3617,9 @@ impl Connection {
     /// Send a path MTU probe if the connection is ready for one (RFC 8899).
     fn try_mtu_probe(&mut self, pi: usize, now: Instant, buf: &mut [u8]) -> Option<usize> {
         if self.state != State::Established || !self.confirmed || self.spaces[2].send.is_none() {
+            return None;
+        }
+        if !self.paths[pi].validated {
             return None;
         }
         let size = self.next_probe_size(pi)?;
@@ -3431,53 +3681,89 @@ impl Connection {
         if sp.send.is_none() {
             return false;
         }
+        let main = pi == self.main;
         if self.state == State::Closing {
-            return self.close_pending && self.close_level() == Some(i);
+            return main && self.close_pending && self.close_level() == Some(i);
         }
         if self.pn(pi, i).ack_due(now) || self.pn(pi, i).probe > 0 {
+            return true;
+        }
+        if i == 2 && main && self.closing_with_ack(now).next().is_some() {
             return true;
         }
         if !self.can_send_eliciting(pi) {
             return false;
         }
-        if sp.crypto_tx.has_pending(u64::MAX) {
+        if main && sp.crypto_tx.has_pending(u64::MAX) {
             return true;
         }
+        let path = &self.paths[pi];
         i == 2
             && self.handshake_done
-            && (self.pending.any()
-                || self.paths[pi].challenge.is_some()
-                || self.paths[pi].response.is_some()
-                || !self.datagrams_out.is_empty()
-                || self.streams_have_data())
+            && (path.challenge.is_some()
+                || path.response.is_some()
+                || path.ping
+                || main
+                    && (self.pending.any()
+                        || !self.datagrams_out.is_empty()
+                        || self.streams_have_data()))
     }
 
-    /// Produce the next UDP datagram to send into `buf`; returns its length.
+    /// Closing paths with packets to acknowledge: that happens on the path in use.
+    fn closing_with_ack(&self, now: Instant) -> impl Iterator<Item = usize> {
+        self.paths.slots().filter(move |&s| {
+            let p = &self.paths[s];
+            p.closing.is_some() && p.pn.ack_due(now)
+        })
+    }
+
+    /// Produce the next UDP datagram to send into `buf`; returns its length. It goes to
+    /// [`Connection::tx_dest`], from [`Connection::tx_local`].
     pub fn poll_transmit(&mut self, now: Instant, buf: &mut [u8]) -> Option<usize> {
         if matches!(self.state, State::Draining | State::Closed) {
             return None;
         }
-        let budget = self.amplification_budget(0);
-        let limit = self.paths[0].mtu.min(buf.len()).min(budget);
-        if limit < 64 {
-            return None;
-        }
-        self.tx_dest = self.paths[0].remote;
         self.check_aead_limits(now);
         if matches!(self.state, State::Draining | State::Closed) {
             return None;
         }
-        if let Some(n) = self.try_path_reply(now, buf) {
+        if self.state != State::Closing {
+            if let Some(n) = self.try_path_reply(now, buf) {
+                return Some(n);
+            }
+            // What belongs to one path goes first, then everything else on the path in use.
+            let mut from = 0;
+            while let Some(s) = self.paths.next_slot(from) {
+                from = s + 1;
+                if s != self.main
+                    && self.paths[s].closing.is_none()
+                    && let Some(n) = self.transmit_on(s, now, buf)
+                {
+                    return Some(n);
+                }
+            }
+            if self.paths[self.main].closing.is_some() {
+                return None; // no path left
+            }
+        }
+        self.transmit_on(self.main, now, buf)
+    }
+
+    /// The next datagram of the path in slot `pi`.
+    fn transmit_on(&mut self, pi: usize, now: Instant, buf: &mut [u8]) -> Option<usize> {
+        let budget = self.amplification_budget(pi);
+        let limit = self.paths[pi].mtu.min(buf.len()).min(budget);
+        if limit < MIN_DATAGRAM {
+            return None;
+        }
+        if let Some(n) = self.try_mtu_probe(pi, now, buf) {
+            self.set_tx(pi);
             return Some(n);
         }
-        if let Some(n) = self.try_mtu_probe(0, now, buf) {
-            return Some(n);
-        }
-        self.paths[0].ecn.tx = ecn::NOT_ECT;
         let mut levels = [0usize; 3];
         let mut n_levels = 0;
         for i in 0..3 {
-            if self.wants_to_send(0, i, now) {
+            if self.wants_to_send(pi, i, now) {
                 levels[n_levels] = i;
                 n_levels += 1;
             }
@@ -3486,30 +3772,32 @@ impl Connection {
         if plan.is_empty()
             && let Some(n) = self.try_zero_rtt(now, buf)
         {
+            self.set_tx(pi);
+            self.tx_ecn = ecn::NOT_ECT;
             return Some(n);
         }
-        self.paths[0].ecn.marking = *plan == [2]
+        self.paths[pi].ecn.marking = *plan == [2]
             && matches!(
-                self.paths[0].ecn.status,
+                self.paths[pi].ecn.status,
                 EcnStatus::Testing | EcnStatus::Capable
             );
         if plan.is_empty() {
-            self.paths[0].pacer_wake = None;
+            self.paths[pi].pacer_wake = None;
             return None;
         }
         // Pace ordinary 1-RTT sending. ACKs, probes, handshake data and close are never held.
         let paced = *plan == [2]
             && self.state == State::Established
-            && self.paths[0].pn.probe == 0
-            && !self.paths[0].pn.ack_due(now);
-        if paced && let Some(rate) = self.pacing_rate(0) {
-            let mtu = self.paths[0].mtu as u64;
-            if let Some(t) = self.paths[0].pacer.delay(now, mtu, rate, mtu) {
-                self.paths[0].pacer_wake = Some(t);
+            && self.paths[pi].pn.probe == 0
+            && !self.paths[pi].pn.ack_due(now);
+        if paced && let Some(rate) = self.pacing_rate(pi) {
+            let mtu = self.paths[pi].mtu as u64;
+            if let Some(t) = self.paths[pi].pacer.delay(now, mtu, rate, mtu) {
+                self.paths[pi].pacer_wake = Some(t);
                 return None;
             }
         }
-        self.paths[0].pacer_wake = None;
+        self.paths[pi].pacer_wake = None;
         // A datagram carrying an ack-eliciting Initial must be at least 1200 bytes.
         let initial_elicits = plan.contains(&0)
             && (self.spaces[0].crypto_tx.has_pending(u64::MAX) || self.hs_pn[0].probe > 0)
@@ -3517,10 +3805,10 @@ impl Connection {
         // So must one with a PATH_CHALLENGE or PATH_RESPONSE, unless the amplification limit is in
         // the way (RFC 9000 sections 8.2.1 and 8.2.2): then it goes as small as it is, which
         // leaves the budget to other frames.
-        let challenging = self.paths[0].challenge.is_some();
+        let challenging = self.paths[pi].challenge.is_some();
         let path_frames = plan.contains(&2)
-            && (challenging || self.paths[0].response.is_some())
-            && (self.can_send_eliciting(0) || self.paths[0].pn.probe > 0)
+            && (challenging || self.paths[pi].response.is_some())
+            && (self.can_send_eliciting(pi) || self.paths[pi].pn.probe > 0)
             && self.state != State::Closing;
         let target = if initial_elicits || (path_frames && limit >= MIN_INITIAL) {
             Some(MIN_INITIAL.min(limit))
@@ -3535,7 +3823,7 @@ impl Connection {
             } else {
                 None
             };
-            if let Some(n) = self.write_packet(0, i, &mut buf[off..limit], now, pad) {
+            if let Some(n) = self.write_packet(pi, i, &mut buf[off..limit], now, pad) {
                 off += n;
             }
         }
@@ -3543,19 +3831,17 @@ impl Connection {
             return None;
         }
         if challenging
-            && self.paths[0].challenge.is_none()
+            && self.paths[pi].challenge.is_none()
             && off < MIN_INITIAL
-            && let Some(p) = self.paths[0].probe.as_mut()
+            && let Some(p) = self.paths[pi].probe.as_mut()
         {
             p.small = true;
         }
-        if self.paths[0].ecn.marking {
-            self.paths[0].ecn.tx = ecn::ECT0;
-        }
+        self.set_tx(pi);
         if paced {
-            self.paths[0].pacer.on_sent(off as u64);
+            self.paths[pi].pacer.on_sent(off as u64);
         }
-        self.note_sent(0, off);
+        self.note_sent(pi, off);
         self.stats.datagrams_sent += 1;
         if self.state == State::Closing {
             self.close_pending = false;
@@ -3860,59 +4146,22 @@ impl Connection {
             return true;
         }
 
-        // ACK
-        // Acknowledge whenever there is something unacknowledged: an ACK riding in a packet we
-        // send anyway costs a few bytes, and some peers wait for it before their next request.
-        if !self.pn(pi, i).recv_pns.is_empty()
-            && (self.pn(pi, i).ack_due(now) || self.pn(pi, i).ack_eliciting_unacked > 0)
-        {
-            let path_ack = i == 2 && self.multipath_active();
-            let sp = self.pn_mut(pi, i);
-            let counts = if sp.ecn_in.iter().any(|&n| n > 0) {
-                let v = |n: u64| VarInt::new(n).unwrap_or(VarInt::ZERO);
-                Some(quicst_wire::EcnCounts {
-                    ect0: v(sp.ecn_in[0]),
-                    ect1: v(sp.ecn_in[1]),
-                    ce: v(sp.ecn_in[2]),
-                })
-            } else {
-                None
-            };
-            let ranges = sp.recv_pns.as_slice();
-            let mut n = ranges.len().min(MAX_ACK_RANGES);
-            let exp = 3u32;
-            let delay = now.saturating_since(sp.largest_recv_time).as_micros() as u64 >> exp;
-            let delay = VarInt::new(delay).unwrap_or(VarInt::ZERO);
-            let mut tmp = [0u8; 512];
-            let mut len = None;
-            while n > 0 {
-                let mut tw = Writer::new(&mut tmp);
-                let it = ranges.iter().rev().take(n).map(|&(s, e)| (s, e - 1));
-                let wrote = if path_ack {
-                    write_path_ack(&mut tw, 0, delay, it, counts)
-                } else {
-                    write_ack(&mut tw, delay, it, counts)
+        self.fill_ack(pi, i, w, end, now);
+        if i == 2 && pi == self.main {
+            loop {
+                let Some(s) = self.closing_with_ack(now).next() else {
+                    break;
                 };
-                if wrote.is_ok() {
-                    len = Some(tw.position());
+                if !self.fill_ack(s, 2, w, end, now) {
                     break;
                 }
-                n /= 2;
-            }
-            if let Some(l) = len
-                && l <= room(w)
-            {
-                let _ = w.bytes(&tmp[..l]);
-                sp.ack_now = false;
-                sp.ack_deadline = None;
-                sp.ack_eliciting_unacked = 0;
             }
         }
 
         // CRYPTO
         loop {
             let r = room(w);
-            if r < 24 || !self.spaces[i].crypto_tx.has_pending(u64::MAX) {
+            if r < 24 || pi != self.main || !self.spaces[i].crypto_tx.has_pending(u64::MAX) {
                 break;
             }
             let sp = &mut self.spaces[i];
@@ -3947,6 +4196,67 @@ impl Connection {
         eliciting
     }
 
+    /// Acknowledge what level `i` of the path in slot `pi` received, if there is anything
+    /// unacknowledged: an ACK riding in a packet we send anyway costs a few bytes, and some
+    /// peers wait for it before their next request.
+    fn fill_ack(
+        &mut self,
+        pi: usize,
+        i: usize,
+        w: &mut Writer<'_>,
+        end: usize,
+        now: Instant,
+    ) -> bool {
+        if !self.pn(pi, i).recv_pns.is_empty()
+            && (self.pn(pi, i).ack_due(now) || self.pn(pi, i).ack_eliciting_unacked > 0)
+        {
+            let id = self.paths[pi].id;
+            let path_ack = i == 2 && self.multipath_active();
+            let sp = self.pn_mut(pi, i);
+            let counts = if sp.ecn_in.iter().any(|&n| n > 0) {
+                let v = |n: u64| VarInt::new(n).unwrap_or(VarInt::ZERO);
+                Some(quicst_wire::EcnCounts {
+                    ect0: v(sp.ecn_in[0]),
+                    ect1: v(sp.ecn_in[1]),
+                    ce: v(sp.ecn_in[2]),
+                })
+            } else {
+                None
+            };
+            let ranges = sp.recv_pns.as_slice();
+            let mut n = ranges.len().min(MAX_ACK_RANGES);
+            let exp = 3u32;
+            let delay = now.saturating_since(sp.largest_recv_time).as_micros() as u64 >> exp;
+            let delay = VarInt::new(delay).unwrap_or(VarInt::ZERO);
+            let mut tmp = [0u8; 512];
+            let mut len = None;
+            while n > 0 {
+                let mut tw = Writer::new(&mut tmp);
+                let it = ranges.iter().rev().take(n).map(|&(s, e)| (s, e - 1));
+                let wrote = if path_ack {
+                    write_path_ack(&mut tw, id, delay, it, counts)
+                } else {
+                    write_ack(&mut tw, delay, it, counts)
+                };
+                if wrote.is_ok() {
+                    len = Some(tw.position());
+                    break;
+                }
+                n /= 2;
+            }
+            if let Some(l) = len
+                && l <= end.saturating_sub(w.position())
+            {
+                let _ = w.bytes(&tmp[..l]);
+                sp.ack_now = false;
+                sp.ack_deadline = None;
+                sp.ack_eliciting_unacked = 0;
+                return true;
+            }
+        }
+        false
+    }
+
     fn fill_app_frames(
         &mut self,
         pi: usize,
@@ -3959,6 +4269,16 @@ impl Connection {
         let gate = self.can_send_eliciting(pi) || self.paths[pi].pn.probe > 0;
         if !gate {
             return false;
+        }
+        if self.paths[pi].ping && room(w) >= 1 {
+            let _ = w.u8(0x01);
+            self.paths[pi].ping = false;
+            eliciting = true;
+        }
+        if pi != self.main {
+            eliciting |= self.fill_challenge(pi, w, end);
+            eliciting |= self.fill_response(pi, w, end);
+            return eliciting;
         }
         if self.pending.ping && room(w) >= 1 {
             let _ = w.u8(0x01);
@@ -4062,40 +4382,61 @@ impl Connection {
                 eliciting = true;
             }
         }
-        if let Some(d) = self.paths[pi].challenge
-            && room(w) >= 9
-        {
-            let _ = w.u8(0x1a);
-            let _ = w.bytes(&d);
-            self.paths[pi].challenge = None;
-            eliciting = true;
-        }
-        while let Some(&seq) = self.pending.new_cids.first() {
-            if room(w) < 1 + 8 + 8 + 1 + 20 + 16 {
+        eliciting |= self.fill_challenge(pi, w, end);
+        eliciting |= self.fill_lifecycle_frames(w, end, recs);
+        // The path forms say which path an ID belongs to; the old ones mean path 0.
+        let by_path = self.multipath_active();
+        let head = if by_path { 2 + 4 } else { 1 };
+        while let Some(&(id, seq)) = self.pending.new_cids.first() {
+            if room(w) < head + 8 + 8 + 1 + 20 + 16 {
                 break;
             }
             self.pending.new_cids.remove(0);
-            let Some(c) = self.paths[pi].ids.local_cids.iter().find(|c| c.seq == seq) else {
+            let Some(ids) = ids_of(&mut self.paths, &mut self.life, id) else {
                 continue;
             };
-            let (cid, token) = (c.cid, reset_token(&self.reset_key, c.cid.as_slice()));
-            let _ = w.u8(0x18);
-            let _ = w.varint_u64(seq);
-            let _ = w.varint_u64(0);
-            let _ = w.u8(cid.len() as u8);
-            let _ = w.bytes(cid.as_slice());
-            let _ = w.bytes(&token);
-            recs.push(Rec::NewCid(seq));
+            let Some(cid) = ids.local_cids.iter().find(|c| c.seq == seq).map(|c| c.cid) else {
+                continue;
+            };
+            let reset_token = reset_token(&self.reset_key, cid.as_slice());
+            let sequence = VarInt::new(seq).unwrap_or(VarInt::MAX);
+            let retire_prior_to = VarInt::ZERO;
+            let _ = if by_path {
+                Frame::PathNewConnectionId {
+                    path_id: VarInt::from_u32(id),
+                    sequence,
+                    retire_prior_to,
+                    cid,
+                    reset_token,
+                }
+            } else {
+                Frame::NewConnectionId {
+                    sequence,
+                    retire_prior_to,
+                    cid,
+                    reset_token,
+                }
+            }
+            .encode(w);
+            recs.push(Rec::NewCid(id, seq));
             eliciting = true;
         }
-        while let Some(&seq) = self.pending.retire.first() {
-            if room(w) < 9 {
+        while let Some(&(id, seq)) = self.pending.retire.first() {
+            if room(w) < head + 8 {
                 break;
             }
-            self.pending.retire.remove(&seq);
-            let _ = w.u8(0x19);
-            let _ = w.varint_u64(seq);
-            recs.push(Rec::RetireCid(seq));
+            self.pending.retire.remove(&(id, seq));
+            let sequence = VarInt::new(seq).unwrap_or(VarInt::MAX);
+            let _ = if by_path {
+                Frame::PathRetireConnectionId {
+                    path_id: VarInt::from_u32(id),
+                    sequence,
+                }
+            } else {
+                Frame::RetireConnectionId(sequence)
+            }
+            .encode(w);
+            recs.push(Rec::RetireCid(id, seq));
             eliciting = true;
         }
         while let Some(t) = self.pending.new_tokens.last() {
@@ -4108,16 +4449,29 @@ impl Connection {
             self.pending.new_tokens.pop();
             eliciting = true;
         }
-        if let Some(d) = self.paths[pi].response
-            && room(w) >= 9
-        {
-            let _ = w.u8(0x1b);
-            let _ = w.bytes(&d);
-            self.paths[pi].response = None;
-            eliciting = true;
-        }
+        eliciting |= self.fill_response(pi, w, end);
         eliciting |= self.fill_app_data(w, end, recs);
         eliciting
+    }
+
+    fn fill_challenge(&mut self, pi: usize, w: &mut Writer<'_>, end: usize) -> bool {
+        let fits = end.saturating_sub(w.position()) >= 9;
+        let Some(d) = self.paths[pi].challenge.take_if(|_| fits) else {
+            return false;
+        };
+        let _ = w.u8(0x1a);
+        let _ = w.bytes(&d);
+        true
+    }
+
+    fn fill_response(&mut self, pi: usize, w: &mut Writer<'_>, end: usize) -> bool {
+        let fits = end.saturating_sub(w.position()) >= 9;
+        let Some(d) = self.paths[pi].response.take_if(|_| fits) else {
+            return false;
+        };
+        let _ = w.u8(0x1b);
+        let _ = w.bytes(&d);
+        true
     }
 }
 
