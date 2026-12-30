@@ -343,6 +343,21 @@ fn abandon_is_answered_and_the_id_is_not_reused() {
     }
 }
 
+/// The driver takes one count from the other: probes in flight on a path that ends are not lost.
+#[test]
+fn a_path_abandoned_with_an_mtu_probe_in_flight_counts_no_loss() {
+    let mut net = MultiNet::connected(2);
+    net.open_usable(false);
+    let probed = |n: &mut MultiNet| {
+        (n.log.iter()).any(|s| s.link == 1 && s.from_client && s.data.len() > 1200)
+    };
+    assert!(net.run_until(secs(1), probed));
+    let now = net.now;
+    net.client.abandon_path(now, 1, 0).unwrap();
+    let st = net.client.stats();
+    assert!(st.mtu_probes_lost <= st.packets_lost, "{st:?}");
+}
+
 /// The path the connection started on is no special case.
 #[test]
 fn path_zero_can_be_abandoned() {

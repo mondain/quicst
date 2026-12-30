@@ -366,9 +366,12 @@ impl Connection {
         if self.probe_reply.is_some_and(|r| r.slot == slot) {
             self.probe_reply = None;
         }
-        // The other paths carry on with what this one had not delivered.
+        // The other paths carry on with what this one had not delivered. A probe of its MTU is
+        // neither of use to them nor known to be lost.
         for r in unacked {
-            self.on_rec_lost(slot, 2, r);
+            if !matches!(r, Rec::MtuProbe(_)) {
+                self.on_rec_lost(slot, 2, r);
+            }
         }
         self.events.push_back(Event::PathClosed(id, code));
         self.choose_main();
