@@ -414,7 +414,22 @@ impl Paths {
         }
     }
 
+    // Out of line: the per-packet functions index paths many times each and nearly always want the
+    // first, and the checks for the others would bloat them.
+    #[cold]
+    #[inline(never)]
+    fn other(&self, slot: usize) -> &Path {
+        self.more[slot - 1].as_ref().expect("an open path")
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn other_mut(&mut self, slot: usize) -> &mut Path {
+        self.more[slot - 1].as_mut().expect("an open path")
+    }
+
     /// Whether there may be more than one path.
+    #[inline]
     pub(crate) fn several(&self) -> bool {
         !self.more.is_empty()
     }
@@ -483,9 +498,10 @@ impl std::ops::Index<usize> for Paths {
 
     #[inline]
     fn index(&self, slot: usize) -> &Path {
-        match slot {
-            0 => &self.first,
-            n => self.more[n - 1].as_ref().expect("an open path"),
+        if slot == 0 {
+            &self.first
+        } else {
+            self.other(slot)
         }
     }
 }
@@ -493,9 +509,10 @@ impl std::ops::Index<usize> for Paths {
 impl std::ops::IndexMut<usize> for Paths {
     #[inline]
     fn index_mut(&mut self, slot: usize) -> &mut Path {
-        match slot {
-            0 => &mut self.first,
-            n => self.more[n - 1].as_mut().expect("an open path"),
+        if slot == 0 {
+            &mut self.first
+        } else {
+            self.other_mut(slot)
         }
     }
 }

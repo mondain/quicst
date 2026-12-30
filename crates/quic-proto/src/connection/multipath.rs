@@ -389,10 +389,16 @@ impl Connection {
 
     /// The slot a 1-RTT packet with destination ID `dcid` belongs to. The second value is true
     /// if the path was made for this packet: call [`Self::settle_new_path`] afterwards.
+    #[inline]
     pub(super) fn route(&mut self, dcid: ConnectionId, now: Instant) -> Option<(usize, bool)> {
         if !self.multipath_active() {
             return Some((0, false));
         }
+        self.route_by_id(dcid, now)
+    }
+
+    #[inline(never)]
+    fn route_by_id(&mut self, dcid: ConnectionId, now: Instant) -> Option<(usize, bool)> {
         let ours = |ids: &PathIds| ids.local_cids.iter().any(|c| c.cid == dcid);
         let last = self.life.rx_slot;
         if ours(&self.paths[last].ids) {
@@ -414,6 +420,7 @@ impl Connection {
     }
 
     /// Keep the path made for a packet if the packet was authentic, and validate it.
+    #[inline(never)]
     pub(super) fn settle_new_path(&mut self, slot: usize, now: Instant, len: usize) {
         if self.paths[slot].pn.largest_recv.is_none() {
             if let Some(p) = self.paths.remove(slot) {
@@ -492,6 +499,7 @@ impl Connection {
     /// An ack-eliciting packet arrived on `slot`. When traffic moves from one path to another,
     /// the last ACKs of the old one may be lost with it, and the peer would send again what we
     /// have: repeat them where it sends now. The same for a path we think does not deliver.
+    #[inline(never)]
     pub(super) fn note_arrival(&mut self, slot: usize) {
         let last = std::mem::replace(&mut self.life.data_slot, slot);
         if last != slot && self.paths.slots().any(|s| s == last) {
@@ -509,10 +517,16 @@ impl Connection {
     }
 
     /// When an open path needs [`Self::on_health_timer`].
+    #[inline]
     pub(super) fn health_timer(&self, slot: usize) -> Option<Instant> {
         if !self.paths.several() && self.paths[slot].health == Health::Good {
             return None; // the usual case: one path, nothing to fail over to
         }
+        self.next_health_check(slot)
+    }
+
+    #[inline(never)]
+    fn next_health_check(&self, slot: usize) -> Option<Instant> {
         match self.paths[slot].health {
             Health::Good if self.paths[slot].validated && self.other_usable(slot) => {
                 let ping = self.standby_ping_at(slot);
@@ -643,6 +657,7 @@ impl Connection {
     /// An ACK up to packet `newest` of `slot` arrived on that path. Only packets sent after the
     /// path went quiet prove that it is back: older ones may have made it before. That another
     /// path may have brought the same news already does not matter.
+    #[inline(never)]
     pub(super) fn on_path_answer(&mut self, slot: usize, now: Instant, newest: u64) {
         if self.paths[slot].health == Health::Good {
             return;
@@ -857,6 +872,7 @@ impl Connection {
     }
 
     /// Write the multipath frames that can go on any path.
+    #[inline(never)]
     pub(super) fn fill_lifecycle_frames(
         &mut self,
         w: &mut Writer<'_>,

@@ -43,6 +43,15 @@ struct Entry {
     timer: Option<Instant>,
 }
 
+impl Entry {
+    /// Whether [`Endpoint::sync_ids`] has anything to do.
+    #[inline]
+    fn ids_changed(&self) -> bool {
+        self.conn.ids_changed()
+            || !self.first_token_indexed && self.conn.peer_stateless_reset_token().is_some()
+    }
+}
+
 /// How long a Retry token stays valid.
 const RETRY_TOKEN_LIFETIME_US: u64 = 10_000_000;
 /// How long a NEW_TOKEN token stays valid (24 hours).
@@ -614,7 +623,9 @@ impl Endpoint {
                 self.pending_hs.remove(&handle);
             }
         }
-        self.sync_ids(handle);
+        if self.conns.get(&handle).is_some_and(Entry::ids_changed) {
+            self.sync_ids(handle);
+        }
         self.issue_tokens(handle, now);
         self.touch(handle);
     }
