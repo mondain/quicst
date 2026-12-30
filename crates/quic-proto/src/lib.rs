@@ -11,6 +11,7 @@
 mod connection;
 mod crypto;
 mod endpoint;
+mod path;
 mod provider;
 mod ranges;
 mod recvbuf;
