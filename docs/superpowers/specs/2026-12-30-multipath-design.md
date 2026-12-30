@@ -1,6 +1,6 @@
 # Multipath QUIC (RFC 10069): warm standby failover
 
-Status: draft for approval (2026-12-30). The RFC text is `docs/rfc10069.txt`; section numbers
+Status: approved (2026-12-30). The RFC text is `docs/rfc10069.txt`; section numbers
 below refer to it.
 
 ## Intent
