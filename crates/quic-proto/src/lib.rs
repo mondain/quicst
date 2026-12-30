@@ -8,6 +8,15 @@
 #![warn(missing_docs)]
 #![forbid(unsafe_code)]
 
+// Unit tests share the virtual network of the integration tests, which names this crate.
+#[cfg(test)]
+extern crate self as quicst_proto;
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod common;
+#[cfg(test)]
+mod multipath_tests;
+
 mod connection;
 mod crypto;
 mod endpoint;

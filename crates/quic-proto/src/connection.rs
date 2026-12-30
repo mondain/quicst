@@ -1263,9 +1263,9 @@ impl Connection {
         }
     }
 
-    /// Fuzzing only: `payload` as the frames of the next 1-RTT packet, as if it had passed
+    /// Fuzzing and unit tests only: `payload` as the frames of the next 1-RTT packet, as if it had passed
     /// decryption. Lets a fuzzer reach the handlers of an established connection.
-    #[cfg(fuzzing)]
+    #[cfg(any(fuzzing, test))]
     pub fn fuzz_receive_frames(&mut self, now: Instant, payload: &[u8]) {
         if self.is_closed() || !self.handshake_done {
             return;
@@ -1301,6 +1301,9 @@ impl Connection {
             )
         {
             return Err((PROTOCOL_VIOLATION, "frame not allowed in this packet type"));
+        }
+        if frame.is_multipath() {
+            return Err((PROTOCOL_VIOLATION, "multipath was not negotiated"));
         }
         if self.zero_rtt.rx
             && matches!(

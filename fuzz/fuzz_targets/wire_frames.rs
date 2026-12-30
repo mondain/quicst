@@ -7,7 +7,7 @@ fuzz_target!(|data: &[u8]| {
     while let Ok(f) = Frame::parse(&mut r) {
         let mut out = [0u8; 4096];
         let _ = f.encode(&mut Writer::new(&mut out));
-        if let Frame::Ack(a) = &f {
+        if let Frame::Ack(a) | Frame::PathAck { ack: a, .. } = &f {
             for _ in a.ranges().take(4096) {}
         }
         if r.position() >= data.len() {
