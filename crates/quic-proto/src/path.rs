@@ -3,6 +3,7 @@
 //! everything that is shared: streams, flow control, keys and the handshake.
 
 use crate::connection::{Dir, EcnStatus, ecn};
+use crate::failover::{Health, Hold};
 use crate::ranges::RangeSet;
 use quicst_recovery::{AnyController, Instant, Pacer, Recovery};
 use quicst_wire::ConnectionId;
@@ -103,6 +104,9 @@ pub(crate) struct RecList {
     pub(crate) n: u8,
     /// Sent with ECT(0) and not yet counted as acknowledged or lost.
     pub(crate) marked: bool,
+    /// The path went quiet and the frames were queued again: do not repeat that when the packet
+    /// is declared lost.
+    pub(crate) rescued: bool,
     pub(crate) more: Vec<Rec>,
 }
 
@@ -114,6 +118,12 @@ impl RecList {
         } else {
             self.more.push(r);
         }
+    }
+}
+
+impl RecList {
+    fn iter(&self) -> impl Iterator<Item = &Rec> {
+        self.inline.iter().flatten().chain(&self.more)
     }
 }
 
@@ -182,10 +192,25 @@ impl SentFrames {
         self.spaces[space] = PnRing::default();
     }
 
-    /// The records of every packet of `space`, which is empty afterwards.
+    /// Copies of what is in flight in `space`, for sending again on another path. A path MTU
+    /// probe says something about this path only. Nothing is returned twice.
+    pub(crate) fn rescue(&mut self, space: usize) -> Vec<Rec> {
+        let mut out = Vec::new();
+        for l in self.spaces[space].slots.iter_mut().flatten() {
+            if !std::mem::replace(&mut l.rescued, true) {
+                let recs = l.iter().filter(|r| !matches!(r, Rec::MtuProbe(_)));
+                out.extend(recs.cloned());
+            }
+        }
+        out
+    }
+
+    /// The records of every packet of `space` not queued again already. The space is empty
+    /// afterwards.
     pub(crate) fn take_space(&mut self, space: usize) -> Vec<Rec> {
         let ring = std::mem::take(&mut self.spaces[space]);
-        ring.slots.into_iter().flatten().flatten().collect()
+        let lists = ring.slots.into_iter().flatten();
+        lists.filter(|l| !l.rescued).flatten().collect()
     }
 }
 
@@ -389,6 +414,11 @@ impl Paths {
         }
     }
 
+    /// Whether there may be more than one path.
+    pub(crate) fn several(&self) -> bool {
+        !self.more.is_empty()
+    }
+
     /// The slots in use, closing paths included.
     pub(crate) fn slots(&self) -> impl Iterator<Item = usize> {
         (0..=self.more.len()).filter(|&s| self.exists(s))
@@ -496,9 +526,14 @@ pub(crate) struct Path {
     /// The peer has answered a full-size challenge (or this is the first path).
     pub(crate) validated: bool,
     pub(crate) closing: Option<Closing>,
+    pub(crate) health: Health,
+    pub(crate) hold: Hold,
+    /// Repeat the last ACK of this path on the one in use: it may not have come through here.
+    pub(crate) ack_again: bool,
     /// The application wants this path used only when no other is usable.
     pub(crate) backup: bool,
-    /// Sequence number of the last status sent.
+    /// The status last told to the peer, and its sequence number.
+    pub(crate) advertised_backup: bool,
     pub(crate) status_seq_tx: Option<u64>,
     /// Send a PING.
     pub(crate) ping: bool,
@@ -543,7 +578,11 @@ impl Path {
             ids,
             validated: true,
             closing: None,
+            health: Health::Good,
+            hold: Hold::default(),
+            ack_again: false,
             backup: false,
+            advertised_backup: false,
             status_seq_tx: None,
             ping: false,
             local: None,

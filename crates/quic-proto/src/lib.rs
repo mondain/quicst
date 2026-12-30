@@ -20,6 +20,7 @@ mod multipath_tests;
 mod connection;
 mod crypto;
 mod endpoint;
+mod failover;
 mod path;
 mod provider;
 mod ranges;

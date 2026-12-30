@@ -275,3 +275,26 @@ fn an_ack_without_a_sample_leaves_rtt_alone() {
     r.on_ack_received_with(Space::Application, [(2, 2)], ms(0), false, true, t(480));
     assert_eq!(r.rtt().latest(), ms(80));
 }
+
+/// New sends must not move it, or a steady sender would never notice a dead path.
+#[test]
+fn silence_counts_from_the_last_progress_not_the_last_send() {
+    let mut r = rec(true);
+    assert_eq!(r.silence_since(), None);
+    // An ACK-only packet expects no answer.
+    r.on_packet_sent(Space::Application, 0, t(0), 40, false, false, 0);
+    assert_eq!(r.silence_since(), None);
+    for pn in 1..=4 {
+        send(&mut r, Space::Application, pn, pn * 10);
+        assert_eq!(r.silence_since(), Some(t(10)), "the oldest one waiting");
+    }
+    r.on_ack_received(Space::Application, [(1, 1)], ms(0), false, t(60));
+    assert_eq!(r.silence_since(), Some(t(60)));
+    // The same ACK again is no progress.
+    r.on_ack_received(Space::Application, [(1, 1)], ms(0), false, t(70));
+    assert_eq!(r.silence_since(), Some(t(60)));
+    r.on_ack_received(Space::Application, [(1, 4)], ms(0), false, t(80));
+    assert_eq!(r.silence_since(), None, "nothing outstanding");
+    send(&mut r, Space::Application, 5, 500);
+    assert_eq!(r.silence_since(), Some(t(500)));
+}

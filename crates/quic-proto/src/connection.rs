@@ -222,8 +222,12 @@ pub enum Event {
     StreamDrained(u64),
     /// A datagram arrived; fetch it with `recv_datagram`.
     DatagramReceived,
-    /// The path with this ID was validated and can carry data (RFC 10069).
+    /// The path with this ID was validated and can carry data (RFC 10069), or works again after
+    /// it failed.
     PathUsable(u32),
+    /// The path with this ID stopped delivering. Traffic moves to another one, and back when this
+    /// one works again if it is preferred.
+    PathFailed(u32),
     /// The path with this ID is no longer used: either side abandoned it, giving this error
     /// code, or it could not be validated.
     PathClosed(u32, u64),
@@ -1454,6 +1458,9 @@ impl Connection {
             }
         }
         self.register_received(pi, i, pn, eliciting, now);
+        if i == 2 && eliciting && self.paths.several() {
+            self.note_arrival(pi);
+        }
         if let Some((code, why)) = failure {
             self.close_with(now, code, false, why.to_string());
         }
@@ -1536,6 +1543,9 @@ impl Connection {
         if i == 2 {
             self.ecn_validate(pi, a.ecn);
             self.on_key_update_acked(pi, now);
+            if pi == via {
+                self.on_path_answer(pi, now, largest);
+            }
         }
         self.after_ack_or_loss(pi);
         Ok(())
@@ -2367,6 +2377,9 @@ impl Connection {
         }
         for p in &lost {
             if let Some(recs) = self.paths[pi].sent_frames.remove(&(p.cookie, p.pn)) {
+                if recs.rescued {
+                    continue;
+                }
                 for r in recs {
                     self.on_rec_lost(pi, p.cookie as usize, r);
                 }
@@ -2511,12 +2524,14 @@ impl Connection {
                 }
                 continue;
             }
+            min(self.health_timer(s));
             min(p.recovery.loss_detection_timer());
             min(p.pacer_wake);
             if let Some(p) = &p.probe {
                 min(Some(p.resend_at.min(p.deadline)));
             }
-            if s == 0 || can_send(s) {
+            let via = if self.acks_elsewhere(s) { self.main } else { s };
+            if via == 0 || can_send(via) {
                 min(p.pn.ack_deadline);
             }
         }
@@ -2610,6 +2625,10 @@ impl Connection {
             from = s + 1;
             if self.paths[s].closing.is_none() {
                 self.on_loss_timer(s, now);
+                self.on_health_timer(s, now);
+            }
+            if self.matches_closing() {
+                return;
             }
         }
     }
@@ -3622,7 +3641,7 @@ impl Connection {
         if self.state != State::Established || !self.confirmed || self.spaces[2].send.is_none() {
             return None;
         }
-        if !self.paths[pi].validated {
+        if !self.usable(pi) {
             return None;
         }
         let size = self.next_probe_size(pi)?;
@@ -3688,10 +3707,15 @@ impl Connection {
         if self.state == State::Closing {
             return main && self.close_pending && self.close_level() == Some(i);
         }
-        if self.pn(pi, i).ack_due(now) || self.pn(pi, i).probe > 0 {
+        let own_acks = i < 2 || !self.acks_elsewhere(pi);
+        if own_acks && self.pn(pi, i).ack_due(now) || self.pn(pi, i).probe > 0 {
             return true;
         }
-        if i == 2 && main && self.closing_with_ack(now).next().is_some() {
+        if i == 2
+            && self.paths.several()
+            && (main && self.others_to_ack(now).next().is_some()
+                || self.acks_to_repeat(pi).next().is_some())
+        {
             return true;
         }
         if !self.can_send_eliciting(pi) {
@@ -3712,12 +3736,18 @@ impl Connection {
                         || self.streams_have_data()))
     }
 
-    /// Closing paths with packets to acknowledge: that happens on the path in use.
-    fn closing_with_ack(&self, now: Instant) -> impl Iterator<Item = usize> {
-        self.paths.slots().filter(move |&s| {
-            let p = &self.paths[s];
-            p.closing.is_some() && p.pn.ack_due(now)
-        })
+    /// Paths with packets to acknowledge on the path in use, because they are closing.
+    fn others_to_ack(&self, now: Instant) -> impl Iterator<Item = usize> {
+        self.paths
+            .slots()
+            .filter(move |&s| self.acks_elsewhere(s) && self.paths[s].pn.ack_due(now))
+    }
+
+    /// Paths whose last ACK is to be repeated on the path in slot `via`.
+    fn acks_to_repeat(&self, via: usize) -> impl Iterator<Item = usize> {
+        self.paths
+            .slots()
+            .filter(move |&s| s != via && self.paths[s].ack_again && self.ack_carrier(s) == via)
     }
 
     /// Produce the next UDP datagram to send into `buf`; returns its length. It goes to
@@ -4149,15 +4179,28 @@ impl Connection {
             return true;
         }
 
-        self.fill_ack(pi, i, w, end, now);
+        if i < 2 || !self.acks_elsewhere(pi) {
+            self.fill_ack(pi, i, w, end, now, false);
+        }
         if i == 2 && pi == self.main {
             loop {
-                let Some(s) = self.closing_with_ack(now).next() else {
+                let Some(s) = self.others_to_ack(now).next() else {
                     break;
                 };
-                if !self.fill_ack(s, 2, w, end, now) {
+                if !self.fill_ack(s, 2, w, end, now, false) {
                     break;
                 }
+            }
+        }
+        if i == 2 && self.paths.several() {
+            loop {
+                let Some(s) = self.acks_to_repeat(pi).next() else {
+                    break;
+                };
+                if !self.fill_ack(s, 2, w, end, now, true) && end - w.position() < MIN_DATAGRAM {
+                    break; // no room; next time
+                }
+                self.paths[s].ack_again = false;
             }
         }
 
@@ -4201,7 +4244,8 @@ impl Connection {
 
     /// Acknowledge what level `i` of the path in slot `pi` received, if there is anything
     /// unacknowledged: an ACK riding in a packet we send anyway costs a few bytes, and some
-    /// peers wait for it before their next request.
+    /// peers wait for it before their next request. With `again` the last one is repeated, and one
+    /// that is due on the path itself stays due.
     fn fill_ack(
         &mut self,
         pi: usize,
@@ -4209,9 +4253,10 @@ impl Connection {
         w: &mut Writer<'_>,
         end: usize,
         now: Instant,
+        again: bool,
     ) -> bool {
         if !self.pn(pi, i).recv_pns.is_empty()
-            && (self.pn(pi, i).ack_due(now) || self.pn(pi, i).ack_eliciting_unacked > 0)
+            && (again || self.pn(pi, i).ack_due(now) || self.pn(pi, i).ack_eliciting_unacked > 0)
         {
             let id = self.paths[pi].id;
             let path_ack = i == 2 && self.multipath_active();
@@ -4251,9 +4296,11 @@ impl Connection {
                 && l <= end.saturating_sub(w.position())
             {
                 let _ = w.bytes(&tmp[..l]);
-                sp.ack_now = false;
-                sp.ack_deadline = None;
-                sp.ack_eliciting_unacked = 0;
+                if !again {
+                    sp.ack_now = false;
+                    sp.ack_deadline = None;
+                    sp.ack_eliciting_unacked = 0;
+                }
                 return true;
             }
         }

@@ -1,7 +1,8 @@
 //! Opening, choosing and closing network paths (RFC 10069).
 
 use super::*;
-use crate::path::Closing;
+use crate::failover::{Candidate, Failed, Health, select_path};
+use crate::path::{Closing, MtuSearch};
 
 // Error codes of PATH_ABANDON, RFC 10069 section 4.2.
 const PATH_UNSTABLE_OR_POOR: u64 = 0x3e76;
@@ -51,6 +52,11 @@ pub enum PathState {
     Validating,
     /// May carry data.
     Usable,
+    /// Did not acknowledge anything for a probe timeout. It is being probed, and other paths
+    /// carry the data.
+    Suspect,
+    /// Does not deliver. It is pinged until it does again.
+    Failed,
     /// Abandoned by either side; the last packets are still being received.
     Closing,
 }
@@ -86,6 +92,8 @@ pub(crate) struct Lifecycle {
     closed: RangeSet,
     /// Slot of the path that last received a packet.
     rx_slot: usize,
+    /// Slot of the path that last received an ack-eliciting packet.
+    data_slot: usize,
     /// Server: the peer abandoned the only path; close unless it opens another by then.
     pub(super) no_path_deadline: Option<Instant>,
 }
@@ -140,7 +148,8 @@ impl Connection {
         self.start_path_probe(slot, now, 0);
         self.issue_cids();
         if backup {
-            self.set_backup(slot, true);
+            self.paths[slot].backup = true;
+            self.update_statuses();
         }
         Ok(id)
     }
@@ -149,7 +158,9 @@ impl Connection {
     /// The ID is never used again.
     pub fn abandon_path(&mut self, now: Instant, id: u32, code: u64) -> Result<(), PathError> {
         let slot = self.open_slot(id)?;
-        if !self.others_open(slot).any(|p| self.paths[p].validated) {
+        // One that is merely suspect may well be fine, and the next moment will tell.
+        let alive = |s| matches!(self.state_of(s), PathState::Usable | PathState::Suspect);
+        if !self.others_open(slot).any(alive) {
             return Err(PathError::LastPath);
         }
         self.close_path(slot, now, code);
@@ -160,10 +171,26 @@ impl Connection {
     /// away. The peer is told and should do the same for what it sends.
     pub fn set_path_backup(&mut self, id: u32, backup: bool) -> Result<(), PathError> {
         let slot = self.open_slot(id)?;
-        if self.paths[slot].backup != backup {
-            self.set_backup(slot, backup);
+        self.paths[slot].backup = backup;
+        self.choose_main();
+        self.update_statuses();
+        Ok(())
+    }
+
+    /// Path `id` cannot deliver, as the application or the network stack knows: do not wait to
+    /// notice. It is pinged and used again once it works.
+    pub fn path_down(&mut self, now: Instant, id: u32) -> Result<(), PathError> {
+        let slot = self.open_slot(id)?;
+        let p = &self.paths[slot];
+        if p.validated && !matches!(p.health, Health::Failed(_)) {
+            self.fail_path(slot, now);
         }
         Ok(())
+    }
+
+    /// The path that carries everything not tied to one path.
+    pub fn selected_path(&self) -> u32 {
+        self.paths[self.main].id
     }
 
     /// Send a PING on path `id`.
@@ -175,12 +202,18 @@ impl Connection {
 
     /// The state of path `id`; `None` if it is not open or already gone.
     pub fn path_state(&self, id: u32) -> Option<PathState> {
-        let p = &self.paths[self.paths.find(id)?];
-        Some(match (&p.closing, p.validated) {
-            (Some(_), _) => PathState::Closing,
-            (None, true) => PathState::Usable,
-            (None, false) => PathState::Validating,
-        })
+        Some(self.state_of(self.paths.find(id)?))
+    }
+
+    fn state_of(&self, slot: usize) -> PathState {
+        let p = &self.paths[slot];
+        match p.health {
+            _ if p.closing.is_some() => PathState::Closing,
+            _ if !p.validated => PathState::Validating,
+            Health::Good => PathState::Usable,
+            Health::Suspect { .. } => PathState::Suspect,
+            Health::Failed(_) => PathState::Failed,
+        }
     }
 
     /// The peer's address on path `id`.
@@ -226,11 +259,27 @@ impl Connection {
             .map(|id| id as u32)
     }
 
-    fn set_backup(&mut self, slot: usize, backup: bool) {
-        let p = &mut self.paths[slot];
-        p.backup = backup;
-        p.status_seq_tx = Some(p.status_seq_tx.map_or(0, |s| s + 1));
-        self.pending.paths.statuses.insert(p.id);
+    /// Tell the peer which paths to prefer: as the application marked them, except that while a
+    /// path fails the peer should leave it too and join us on the one in use.
+    fn update_statuses(&mut self) {
+        let failed = |s: usize| self.state_of(s) == PathState::Failed;
+        let trouble = self.paths.slots().any(failed);
+        let wanted: Vec<_> = (self.paths.slots())
+            .filter(|&s| self.paths[s].closing.is_none())
+            .map(|s| {
+                let avoid = failed(s) && s != self.main;
+                let join = trouble && s == self.main;
+                (s, avoid || self.paths[s].backup && !join)
+            })
+            .collect();
+        for (s, backup) in wanted {
+            let p = &mut self.paths[s];
+            if p.advertised_backup != backup {
+                p.advertised_backup = backup;
+                p.status_seq_tx = Some(p.status_seq_tx.map_or(0, |s| s + 1));
+                self.pending.paths.statuses.insert(p.id);
+            }
+        }
     }
 
     /// Make path `id` out of the connection IDs kept for it. It has no destination ID yet.
@@ -256,7 +305,7 @@ impl Connection {
         p.validated = false;
         p.first_pn_in_gen = None;
         p.first_tx_in_gen = None;
-        p.mtu_search.hi = self.cfg.max_mtu.min(peer_mtu);
+        p.mtu_search.hi = self.largest_probe();
         p.local = local;
         p.remote = remote;
         self.paths.insert(p)
@@ -313,22 +362,223 @@ impl Connection {
             self.paths[slot].validated = true;
             self.events
                 .push_back(Event::PathUsable(self.paths[slot].id));
+            self.choose_main();
+            self.update_statuses();
         }
     }
 
-    /// If the path that carries the data has closed, pick another.
+    /// Pick the path to carry the data.
     fn choose_main(&mut self) {
-        if self.paths[self.main].closing.is_none() {
+        let paths: Vec<Candidate> = (self.paths.slots())
+            .map(|s| {
+                let p = &self.paths[s];
+                Candidate {
+                    id: p.id,
+                    state: self.state_of(s),
+                    avoid: 2 * u8::from(p.ids.peer_backup) + u8::from(p.backup),
+                    srtt: p.recovery.rtt().smoothed(),
+                    pto_count: p.recovery.pto_count(),
+                }
+            })
+            .collect();
+        let id = select_path(self.paths[self.main].id, &paths);
+        self.main = self.paths.find(id).unwrap_or(self.main);
+    }
+
+    // ---- failover ---
+
+    /// Whether the path in `slot` may carry data and delivers it.
+    pub(super) fn usable(&self, slot: usize) -> bool {
+        let p = &self.paths[slot];
+        p.validated && p.closing.is_none() && p.health == Health::Good
+    }
+
+    fn other_usable(&self, slot: usize) -> bool {
+        self.paths.several() && self.paths.slots().any(|s| s != slot && self.usable(s))
+    }
+
+    /// Whether packets that arrive on `slot` are acknowledged on the path in use.
+    pub(super) fn acks_elsewhere(&self, slot: usize) -> bool {
+        let p = &self.paths[slot];
+        slot != self.main && p.closing.is_some()
+    }
+
+    /// The slot that repeats the ACKs of `slot`: where the peer sends now, or the path in use.
+    pub(super) fn ack_carrier(&self, slot: usize) -> usize {
+        let data = self.life.data_slot;
+        if data != slot && self.paths[data].closing.is_none() {
+            data
+        } else {
+            self.main
+        }
+    }
+
+    /// An ack-eliciting packet arrived on `slot`. When traffic moves from one path to another,
+    /// the last ACKs of the old one may be lost with it, and the peer would send again what we
+    /// have: repeat them where it sends now. The same for a path we think does not deliver.
+    pub(super) fn note_arrival(&mut self, slot: usize) {
+        let last = std::mem::replace(&mut self.life.data_slot, slot);
+        if last != slot && self.paths.slots().any(|s| s == last) {
+            self.paths[last].ack_again = true;
+        }
+        if self.paths[slot].health != Health::Good {
+            self.paths[slot].ack_again = true;
+        }
+    }
+
+    /// When a path that acknowledges nothing counts as silent.
+    fn silent_at(&self, slot: usize) -> Option<Instant> {
+        let r = &self.paths[slot].recovery;
+        r.silence_since().map(|t| t + r.pto_duration())
+    }
+
+    /// When an open path needs [`Self::on_health_timer`].
+    pub(super) fn health_timer(&self, slot: usize) -> Option<Instant> {
+        if !self.paths.several() && self.paths[slot].health == Health::Good {
+            return None; // the usual case: one path, nothing to fail over to
+        }
+        match self.paths[slot].health {
+            Health::Good if self.paths[slot].validated && self.other_usable(slot) => {
+                self.silent_at(slot)
+            }
+            Health::Good => None,
+            Health::Suspect { until, .. } => Some(until),
+            Health::Failed(f) => {
+                let trial = f.good_since.map(|t| t + self.paths[slot].hold.time());
+                let miss = f.good_since.and_then(|_| self.silent_at(slot));
+                [Some(f.next_ping), trial, miss, self.give_up_at(slot, &f)]
+                    .into_iter()
+                    .flatten()
+                    .min()
+            }
+        }
+    }
+
+    /// A failed path is abandoned after the idle timeout, while there is another.
+    fn give_up_at(&self, slot: usize, f: &Failed) -> Option<Instant> {
+        let another = !self.idle.is_zero() && self.others_open(slot).next().is_some();
+        another.then(|| f.heard + self.idle)
+    }
+
+    pub(super) fn on_health_timer(&mut self, slot: usize, now: Instant) {
+        if self.health_timer(slot).is_none_or(|t| now < t) {
             return;
         }
-        let best = self.others_open(self.main).min_by_key(|&s| {
-            let p = &self.paths[s];
-            let backup = p.backup || p.ids.peer_backup;
-            (!p.validated, backup, p.recovery.rtt().smoothed())
-        });
-        if let Some(s) = best {
-            self.main = s;
+        let silent = self.silent_at(slot).is_some_and(|t| now >= t);
+        let next_pn = self.paths[slot].pn.next_pn;
+        match self.paths[slot].health {
+            Health::Good => self.suspect_path(slot, now),
+            Health::Suspect { .. } => self.fail_path(slot, now),
+            Health::Failed(mut f) => {
+                if self.give_up_at(slot, &f).is_some_and(|t| now >= t) {
+                    self.close_path(slot, now, PATH_UNSTABLE_OR_POOR);
+                    return;
+                }
+                if let Some(t) = f.good_since {
+                    if silent {
+                        f.on_miss(next_pn);
+                    } else if now >= t + self.paths[slot].hold.time() {
+                        self.restore_path(slot, now);
+                        return;
+                    }
+                }
+                if f.ping_due(now) {
+                    let pn = &mut self.paths[slot].pn;
+                    pn.probe = pn.probe.max(1);
+                }
+                self.paths[slot].health = Health::Failed(f);
+            }
         }
+    }
+
+    /// Nothing was acknowledged for a probe timeout: carry on elsewhere and ask the path.
+    fn suspect_path(&mut self, slot: usize, now: Instant) {
+        let p = &mut self.paths[slot];
+        p.health = Health::Suspect {
+            mark: p.pn.next_pn,
+            until: now + p.recovery.pto_duration() * 2,
+            was_main: self.main == slot,
+        };
+        p.pn.probe = 2;
+        self.rescue(slot);
+        self.choose_main();
+    }
+
+    /// The path does not deliver.
+    fn fail_path(&mut self, slot: usize, now: Instant) {
+        let hi = self.largest_probe();
+        let p = &mut self.paths[slot];
+        let pto = p.recovery.pto_duration();
+        p.health = Health::Failed(Failed::new(p.pn.next_pn, now, pto));
+        p.hold.on_failed(now);
+        // Perhaps only full-size packets are dropped. Start over from what every path carries.
+        p.mtu = p.mtu.min(MIN_INITIAL);
+        p.recovery.set_max_datagram_size(p.mtu as u64);
+        p.mtu_search = MtuSearch {
+            hi,
+            ..MtuSearch::default()
+        };
+        self.events.push_back(Event::PathFailed(p.id));
+        if self.other_usable(slot) {
+            self.rescue(slot);
+        }
+        self.choose_main();
+        self.update_statuses();
+    }
+
+    /// The path delivers again.
+    fn restore_path(&mut self, slot: usize, now: Instant) {
+        let p = &mut self.paths[slot];
+        p.health = Health::Good;
+        p.hold.on_returned(now);
+        self.events.push_back(Event::PathUsable(p.id));
+        self.choose_main();
+        self.update_statuses();
+    }
+
+    /// Queue what is in flight on `slot` again. A late ACK still counts.
+    fn rescue(&mut self, slot: usize) {
+        for r in self.paths[slot].sent_frames.rescue(2) {
+            self.on_rec_lost(slot, 2, r);
+        }
+    }
+
+    /// An ACK up to packet `newest` of `slot` arrived on that path. Only packets sent after the
+    /// path went quiet prove that it is back: older ones may have made it before. That another
+    /// path may have brought the same news already does not matter.
+    pub(super) fn on_path_answer(&mut self, slot: usize, now: Instant, newest: u64) {
+        if self.paths[slot].health == Health::Good {
+            return;
+        }
+        let p = &mut self.paths[slot];
+        let pto = p.recovery.pto_duration();
+        match &mut p.health {
+            Health::Suspect { mark, was_main, .. } if newest >= *mark => {
+                // A false alarm, or a short one.
+                if *was_main {
+                    self.main = slot;
+                }
+                p.health = Health::Good;
+            }
+            Health::Failed(f) if newest >= f.mark => {
+                f.on_answer(now, pto);
+                // It need not prove itself for long if nothing else works.
+                let main = self.main;
+                let silent = self.silent_at(main).is_some_and(|t| now >= t);
+                if self.paths[slot].closing.is_none() && (!self.usable(main) || silent) {
+                    self.restore_path(slot, now);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The largest datagram worth probing a path for.
+    fn largest_probe(&self) -> usize {
+        let peer = self.peer.as_ref().map_or(MIN_INITIAL, |p| {
+            p.effective_max_udp_payload_size().min(usize::MAX as u64) as usize
+        });
+        self.cfg.max_mtu.min(peer)
     }
 
     /// The probe of a new path went unanswered.
@@ -399,6 +649,9 @@ impl Connection {
             .extend(p.ids.local_cids.iter().map(|c| c.cid));
         if self.life.rx_slot == slot {
             self.life.rx_slot = self.main;
+        }
+        if self.life.data_slot == slot {
+            self.life.data_slot = self.main;
         }
         self.life.closed.insert_one(u64::from(p.id));
         self.max_path_id_local = self.max_path_id_local.saturating_add(1);
@@ -476,6 +729,7 @@ impl Connection {
         {
             ids.status_seq_rx = Some(seq);
             ids.peer_backup = backup;
+            self.choose_main();
         }
     }
 
@@ -536,7 +790,7 @@ impl Connection {
             let p = &self.paths[slot];
             let Some(seq) = p.status_seq_tx else { continue };
             let (path_id, sequence) = (VarInt::from_u32(id), v(seq));
-            let _ = if p.backup {
+            let _ = if p.advertised_backup {
                 Frame::PathStatusBackup { path_id, sequence }
             } else {
                 Frame::PathStatusAvailable { path_id, sequence }
