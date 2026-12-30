@@ -17,7 +17,7 @@ From [the full re-run](benchmarks/2026-12-15-full-rerun-0.4.0.md). One host, loo
 | Idle connection, bytes (1,000 connections) | 20,537 | 26,423 | 18,280 | 62,418 | | fails above about 250 |
 | Echo, one connection, 200 MB, Mbit/s | 5,889 | | | | | 1,047 |
 
-Interop: 41 of 41 cases pass. 0.3.0 against 0.4.0 (the `quic-*` to `quicst-*` rename): every measure within 1%.
+Interop: 41 of 41 cases pass (49 of 49 with the multipath cases, 2026-12-30). 0.3.0 against 0.4.0 (the `quic-*` to `quicst-*` rename): every measure within 1%.
 
 ## Host and standing caveats
 
@@ -41,12 +41,14 @@ Interop: 41 of 41 cases pass. 0.3.0 against 0.4.0 (the `quic-*` to `quicst-*` re
 | Batching the UDP socket | [sendmmsg and recvmmsg](benchmarks/2026-12-12-udp-batching.md) |
 | Relay fan-out | [shared forwarding](benchmarks/2026-12-12-relay-fanout.md), [WebTransport](benchmarks/2026-12-13-relay-webtransport.md) |
 | A feature (PMTU, Retry, migration, congestion control, ECN, 0-RTT, reset) | [feature checks](benchmarks/2026-12-11-feature-checks.md) |
+| How long data stands still when a link fails | [multipath failover](benchmarks/2026-12-30-multipath-failover.md) |
 | imquic | [echo benchmark](benchmarks/2026-12-15-full-rerun-0.4.0.md) |
 
 ## All pages, newest first
 
 | Date | Page | What it holds |
 |---|---|---|
+| 2026-12-30 | [Multipath failover and what it costs](benchmarks/2026-12-30-multipath-failover.md) | Stall when a link fails, over two virtual links; the cost to a connection with one path. |
 | 2026-12-15 | [Full re-run at 0.4.0, with mvfstr and imquic](benchmarks/2026-12-15-full-rerun-0.4.0.md) | Every benchmark re-run; 0.3.0 against 0.4.0; imquic (a layer on picoquic) through an echo benchmark. **Current.** |
 | 2026-12-14 | [rind in place of aws-lc-rs](benchmarks/2026-12-14-rind.md) | Old against new, and against the other stacks. |
 | 2026-12-14 | [kuic compared like for like](benchmarks/2026-12-14-kuic-like-for-like.md) | Same GSO/GRO driver and socket buffers on both sides; the reference for `kuic`. |

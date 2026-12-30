@@ -9,6 +9,7 @@ Each ported file also carries an `SPDX-License-Identifier` line and the upstream
 | Area | Written from |
 |---|---|
 | `quicst-proto` | RFC 9000 (connection, streams, flow control, ACK generation, close, idle), RFC 9001 (handshake driving, key discard), RFC 9221 (datagrams); TLS via rustls QUIC API; no upstream QUIC source consulted |
+| `quicst-proto` multipath (`connection/multipath.rs`, `failover.rs`, `path.rs`) | RFC 10069. [mp-quic](https://github.com/qdeconinck/mp-quic) (Go, on a Google QUIC base) and picoquic's behaviour were looked at for ideas; no code was taken |
 | `quicst-recovery` | RFC 9002 (RTT estimation, loss detection, PTO, persistent congestion, NewReno); no upstream source consulted; tested against a deterministic lossy-link simulation |
 | `quicst-crypto` | RFC 9001 (secrets, AEAD nonce, header protection, key update, retry tag), RFC 8446 section 7.1 (HKDF-Expand-Label); primitives from the `rind` crate; vectors from RFC 9001 appendix A.1, A.2 and A.4; no upstream QUIC source consulted |
 | `quicst-udp` | Linux `udp(7)` man page (UDP_SEGMENT, UDP_GRO), `cmsg(3)`, `sendmsg(2)`, `recvmsg(2)`; written from the kernel interface, no upstream source copied (kuic-sock and quinn-udp were not read for this crate) |

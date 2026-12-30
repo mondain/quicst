@@ -133,3 +133,10 @@ Fuzzing how-to (needs a nightly toolchain and `cargo install cargo-fuzz`):
     The relay forwards large payloads through shared buffers (docs/benchmarks/2026-12-12-relay-fanout.md) and retries a FETCH refused as overloaded.
     The publisher session death at about 125 subscribers is fixed (relay FINs its request streams; quicst adapter declares HOLD_BIDI_INPUT).
     Open: the relay does not coalesce identical upstream FETCHes; both mmsg paths measured on loopback only; session tickets are per worker unless a shared ticket key is set.
+
+I. Multipath (RFC 10069; design in docs/superpowers/specs/2026-12-30-multipath-design.md)
+[x] I1 Failover: one path in use, others standing by. Engine, driver, C API, JNI; interop with picoquic both ways.
+[ ] I2 Try it on real Wi-Fi and cellular, and between two relays.
+[ ] I3 Use it: moqxr, the relay's Java classes and moq5, after a quicst release.
+[ ] I4 Later, if wanted: send on several paths at once.
+[ ] I5 NEW_TOKEN tokens that cover every validated address (RFC 10069 section 3.1.3).
