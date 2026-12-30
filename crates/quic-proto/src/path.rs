@@ -307,6 +307,11 @@ pub(crate) struct Path {
     /// a skipped number is acknowledging packets it never received (RFC 9000 section 21.4).
     pub(crate) skip_pn_at: u64,
     pub(crate) skipped_pns: VecDeque<u64>,
+    /// Key generation we receive with and the first packet number seen of it on this path.
+    /// Packet numbers of different paths cannot be compared (RFC 10069 section 2.5).
+    pub(crate) first_pn_in_gen: Option<(u64, u64)>,
+    /// Key generation we send with and the first packet number sent with it on this path.
+    pub(crate) first_tx_in_gen: Option<(u64, u64)>,
     pub(crate) local_cids: Vec<LocalCid>,
     pub(crate) next_cid_seq: u64,
     /// The peer's connection IDs we hold and do not use yet.
@@ -350,6 +355,8 @@ impl Path {
             ecn: EcnState::new(ecn),
             skip_pn_at: 0,
             skipped_pns: VecDeque::new(),
+            first_pn_in_gen: Some((0, 0)),
+            first_tx_in_gen: Some((0, 0)),
             local_cids: vec![LocalCid { seq: 0, cid: scid }],
             next_cid_seq: 1,
             peer_cids: Vec::new(),

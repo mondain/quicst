@@ -101,3 +101,64 @@ fn the_server_reads_no_1_rtt_packet_before_the_handshake_is_complete() {
         assert!(net.server.as_ref().unwrap().multipath_active());
     }
 }
+
+#[test]
+fn key_updates_work_with_multipath() {
+    let mut c = cfg(2);
+    c.key_update_interval = 200;
+    let mut net = connect(c.clone(), c);
+    let mut x = 0x9e37_79b9_7f4a_7c15u64;
+    net.loss = Box::new(move |_, _| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x % 100 < 5
+    });
+    let data: Vec<u8> = (0..4u32 << 20).map(|i| (i * 31 % 251) as u8).collect();
+    let got = upload(&mut net, &data, Duration::from_secs(300));
+    assert!(got == data, "data intact across key updates");
+    for (who, s) in [
+        ("client", net.client.stats()),
+        ("server", net.server.as_ref().unwrap().stats()),
+    ] {
+        assert!(s.key_updates >= 3, "{who} updated {} times", s.key_updates);
+        assert_eq!(s.dropped_packets, 0, "{who} could not decrypt");
+    }
+}
+
+/// RFC 10069 section 2.5: wait three PTOs after the last update was acknowledged.
+#[test]
+fn no_update_starts_within_three_ptos_of_the_last() {
+    for client_starts in [true, false] {
+        let mut net = connect(cfg(2), cfg(2));
+        // A few exchanges, so the round trip time has settled.
+        for _ in 0..20 {
+            upload(&mut net, &[1; 5000], Duration::from_secs(5));
+        }
+        assert!(if client_starts {
+            net.client.initiate_key_update()
+        } else {
+            net.server.as_mut().unwrap().initiate_key_update()
+        });
+        // Each side switches when it hears the other use the new key.
+        let updates = |n: &Net| {
+            let server = n.server.as_ref().unwrap().stats();
+            (n.client.stats().key_updates, server.key_updates)
+        };
+        for _ in 0..10 {
+            if updates(&net) != (1, 1) {
+                upload(&mut net, &[2; 5000], Duration::from_secs(5));
+            }
+        }
+        assert_eq!(updates(&net), (1, 1));
+        assert!(!net.client.initiate_key_update(), "too early");
+        assert!(!net.server.as_mut().unwrap().initiate_key_update());
+        // Long enough for the acknowledgements to arrive, and then for the wait to pass.
+        for _ in 0..5 {
+            upload(&mut net, &[3; 5000], Duration::from_secs(5));
+        }
+        net.now = net.now + Duration::from_secs(1);
+        upload(&mut net, &[3; 5000], Duration::from_secs(5));
+        assert!(net.client.initiate_key_update(), "late enough");
+    }
+}
