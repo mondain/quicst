@@ -510,6 +510,16 @@ struct RecvHalf {
     counted_closed: bool,
     /// RESET_STREAM_AT received: error code and the bytes to deliver first.
     reset_at: Option<Box<(u64, u64)>>,
+    /// The application was told that the stream ended.
+    end_read: bool,
+}
+
+impl RecvHalf {
+    /// Nothing more to deliver. The end counts as something to deliver, unless the application
+    /// has lost interest.
+    fn is_over(&self) -> bool {
+        self.reset || self.buf.is_finished() && (self.end_read || self.stop_sending.is_some())
+    }
 }
 
 struct Stream {
@@ -1930,6 +1940,7 @@ impl Connection {
                 stop_sending: None,
                 counted_closed: false,
                 reset_at: None,
+                end_read: false,
             });
             self.streams.insert(sid, Box::new(Stream { send, recv }));
             self.events.push_back(Event::StreamOpened(sid));
@@ -2040,10 +2051,7 @@ impl Connection {
         let Some(s) = self.streams.get(&id) else {
             return;
         };
-        let recv_done = s
-            .recv
-            .as_ref()
-            .is_none_or(|r| r.buf.is_finished() || r.reset);
+        let recv_done = s.recv.as_ref().is_none_or(RecvHalf::is_over);
         let send_done = s.send.as_ref().is_none_or(|h| {
             if h.buf.reliable() > 0 {
                 h.reset == ResetState::Acked && h.buf.reliable_done()
@@ -2076,10 +2084,7 @@ impl Connection {
         let Some(s) = self.streams.get_mut(&id) else {
             return;
         };
-        let done_recv = s
-            .recv
-            .as_ref()
-            .is_some_and(|r| r.buf.is_finished() || r.reset);
+        let done_recv = s.recv.as_ref().is_some_and(RecvHalf::is_over);
         let done_send = s.send.as_ref().is_none_or(|h| h.buf.is_done());
         if done_recv
             && done_send
@@ -3171,6 +3176,7 @@ impl Connection {
             stop_sending: None,
             counted_closed: false,
             reset_at: None,
+            end_read: false,
         });
         self.streams.insert(
             id,
@@ -3361,6 +3367,7 @@ impl Connection {
         let n = r.buf.read(out);
         // A pending reliable reset wins over the end of the stream: it is reported as a reset.
         let fin = r.buf.is_finished() && r.reset_at.is_none();
+        r.end_read |= fin;
         if r.buf.readable() == 0 {
             r.notified = false;
         }
