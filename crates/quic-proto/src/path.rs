@@ -292,8 +292,77 @@ pub(crate) struct PathProbe {
     pub(crate) size_only: bool,
 }
 
+/// The connection IDs of one path ID. They exist before the path is opened.
+pub(crate) struct PathIds {
+    pub(crate) local_cids: Vec<LocalCid>,
+    pub(crate) next_cid_seq: u64,
+    /// The peer's connection IDs we hold and do not use yet.
+    pub(crate) peer_cids: Vec<PeerCid>,
+    /// The peer's connection ID in use.
+    pub(crate) dcid: ConnectionId,
+    pub(crate) dcid_seq: u64,
+    pub(crate) retire_prior_to_seen: u64,
+    /// NEW_CONNECTION_ID frames accepted so far.
+    pub(crate) ncid_frames: u64,
+}
+
+impl PathIds {
+    /// The IDs a handshake leaves path 0 with.
+    pub(crate) fn handshake(scid: ConnectionId, dcid: ConnectionId) -> Self {
+        Self {
+            local_cids: vec![LocalCid { seq: 0, cid: scid }],
+            next_cid_seq: 1,
+            peer_cids: Vec::new(),
+            dcid,
+            dcid_seq: 0,
+            retire_prior_to_seen: 0,
+            ncid_frames: 0,
+        }
+    }
+}
+
+/// The open paths. A path keeps its slot while it exists; slot 0 is the path the connection
+/// started on, stored inline so that connections with one path need nothing more.
+pub(crate) struct Paths {
+    first: Path,
+    more: Vec<Option<Box<Path>>>,
+}
+
+impl Paths {
+    pub(crate) fn new(first: Path) -> Self {
+        Self {
+            first,
+            more: Vec::new(),
+        }
+    }
+}
+
+impl std::ops::Index<usize> for Paths {
+    type Output = Path;
+
+    #[inline]
+    fn index(&self, slot: usize) -> &Path {
+        match slot {
+            0 => &self.first,
+            n => self.more[n - 1].as_ref().expect("an open path"),
+        }
+    }
+}
+
+impl std::ops::IndexMut<usize> for Paths {
+    #[inline]
+    fn index_mut(&mut self, slot: usize) -> &mut Path {
+        match slot {
+            0 => &mut self.first,
+            n => self.more[n - 1].as_mut().expect("an open path"),
+        }
+    }
+}
+
 /// One network path of a connection.
 pub(crate) struct Path {
+    /// The path ID (RFC 10069); 0 is the path the connection started on.
+    pub(crate) id: u32,
     /// 1-RTT (and 0-RTT) packet numbers.
     pub(crate) pn: PnState,
     pub(crate) recovery: Recovery<AnyController>,
@@ -312,16 +381,7 @@ pub(crate) struct Path {
     pub(crate) first_pn_in_gen: Option<(u64, u64)>,
     /// Key generation we send with and the first packet number sent with it on this path.
     pub(crate) first_tx_in_gen: Option<(u64, u64)>,
-    pub(crate) local_cids: Vec<LocalCid>,
-    pub(crate) next_cid_seq: u64,
-    /// The peer's connection IDs we hold and do not use yet.
-    pub(crate) peer_cids: Vec<PeerCid>,
-    /// The peer's connection ID in use.
-    pub(crate) dcid: ConnectionId,
-    pub(crate) dcid_seq: u64,
-    pub(crate) retire_prior_to_seen: u64,
-    /// NEW_CONNECTION_ID frames accepted so far.
-    pub(crate) ncid_frames: u64,
+    pub(crate) ids: PathIds,
     /// Where the peer is: its source address on this path.
     pub(crate) remote: Option<SocketAddr>,
     /// Address to go back to if a new one fails validation.
@@ -336,15 +396,16 @@ pub(crate) struct Path {
 }
 
 impl Path {
-    /// The path a connection starts on, with the connection IDs of the handshake.
+    /// A path with nothing sent or received on it yet.
     pub(crate) fn new(
-        scid: ConnectionId,
-        dcid: ConnectionId,
+        id: u32,
+        ids: PathIds,
         recovery: Recovery<AnyController>,
         mtu: usize,
         ecn: bool,
     ) -> Self {
         Self {
+            id,
             pn: PnState::new(),
             recovery,
             sent_frames: SentFrames::default(),
@@ -357,13 +418,7 @@ impl Path {
             skipped_pns: VecDeque::new(),
             first_pn_in_gen: Some((0, 0)),
             first_tx_in_gen: Some((0, 0)),
-            local_cids: vec![LocalCid { seq: 0, cid: scid }],
-            next_cid_seq: 1,
-            peer_cids: Vec::new(),
-            dcid,
-            dcid_seq: 0,
-            retire_prior_to_seen: 0,
-            ncid_frames: 0,
+            ids,
             remote: None,
             prev_addr: None,
             fallback_addr: None,

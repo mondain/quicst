@@ -129,7 +129,7 @@ fn a_peer_with_a_zero_length_id_is_refused() {
         let server = net.server.as_mut().unwrap();
         // Our own client never uses an empty ID, so pretend it did.
         let empty = ConnectionId::new(&[]).unwrap();
-        server.path0.dcid = empty;
+        server.paths[0].ids.dcid = empty;
         let mut p = server.peer.unwrap();
         p.initial_source_connection_id = Some(empty);
         assert!(server.validate_peer_params(&p).is_ok());
@@ -148,7 +148,7 @@ fn open(rx: &Connection, datagram: &[u8]) -> Vec<u8> {
     let keys = rx.spaces[2].recv.as_ref().unwrap();
     let n = keys.unprotect_header(&mut d, at).unwrap();
     let trunc = d[at..at + n].iter().fold(0, |v, b| v << 8 | u64::from(*b));
-    let pn = decode_packet_number(rx.path0.pn.largest_recv, trunc, n);
+    let pn = decode_packet_number(rx.paths[0].pn.largest_recv, trunc, n);
     let len = keys.open(0, pn, &mut d, at + n).unwrap();
     d[at + n..at + n + len].to_vec()
 }
@@ -200,7 +200,7 @@ fn plain_ack_still_counts_for_path_zero() {
     let mut net = connected(cfg(2), cfg(2));
     answer_to_a_write(&mut net);
     assert!(net.client.bytes_in_flight() > 0);
-    let last = net.client.path0.pn.next_pn - 1;
+    let last = net.client.paths[0].pn.next_pn - 1;
     let mut buf = [0u8; 32];
     let mut w = Writer::new(&mut buf);
     write_ack(&mut w, VarInt::ZERO, [(last, last)], None).unwrap();
