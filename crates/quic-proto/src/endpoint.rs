@@ -73,6 +73,9 @@ pub struct Endpoint {
     sticky: Option<(Handle, u32)>,
     rx_ecn: u8,
     tx_ecn: u8,
+    /// Our address the datagram being processed arrived at, and the one to send from.
+    rx_local: Option<SocketAddr>,
+    tx_local: Option<SocketAddr>,
     /// Secret for stateless reset tokens and Retry tokens.
     secret: [u8; 32],
     /// Answer first Initial packets with a Retry so the client proves its address.
@@ -104,6 +107,8 @@ impl Endpoint {
             sticky: None,
             rx_ecn: 0,
             tx_ecn: 0,
+            rx_local: None,
+            tx_local: None,
             secret: {
                 let mut k = [0u8; 32];
                 rand::fill(&mut k).expect("system randomness");
@@ -471,6 +476,45 @@ impl Endpoint {
         self.rx_ecn = 0;
     }
 
+    /// Like [`Endpoint::handle_datagram_ecn`], also giving the local address the datagram arrived
+    /// at, as a client with several paths needs.
+    pub fn handle_datagram_on(
+        &mut self,
+        now: Instant,
+        local: Option<SocketAddr>,
+        remote: SocketAddr,
+        ecn_bits: u8,
+        data: &mut [u8],
+    ) {
+        self.rx_local = local;
+        self.handle_datagram_ecn(now, remote, ecn_bits, data);
+        self.rx_local = None;
+    }
+
+    /// Local address to send the datagram the last [`Endpoint::poll_transmit`] returned from.
+    /// `None`: there is only one, or nobody named any.
+    pub fn tx_local(&self) -> Option<SocketAddr> {
+        self.tx_local
+    }
+
+    /// The system refuses to send from `local` to `remote`, for example because an interface is
+    /// down: move every connection with another usable path off this one. Returns false if there
+    /// was none, so the error concerns more than one path. Looks at every connection.
+    pub fn path_send_failed(
+        &mut self,
+        now: Instant,
+        local: SocketAddr,
+        remote: SocketAddr,
+    ) -> bool {
+        let moved: Vec<Handle> = (self.conns.iter_mut())
+            .filter_map(|(h, e)| e.conn.send_failed(now, local, remote).then_some(*h))
+            .collect();
+        for &h in &moved {
+            self.touch(h);
+        }
+        !moved.is_empty()
+    }
+
     /// ECN codepoint for the datagram the last [`Endpoint::poll_transmit`] returned.
     pub fn tx_ecn(&self) -> u8 {
         self.tx_ecn
@@ -565,7 +609,7 @@ impl Endpoint {
         // packets only: a forged datagram carrying a valid connection ID must not redirect it.
         if let Some(e) = self.conns.get_mut(&handle) {
             e.conn
-                .handle_datagram_from_ecn(now, remote, self.rx_ecn, data);
+                .handle_datagram_on(now, self.rx_local, remote, self.rx_ecn, data);
             if !e.conn.is_handshaking() {
                 self.pending_hs.remove(&handle);
             }
@@ -624,6 +668,7 @@ impl Endpoint {
     /// Next datagram to send, with its destination.
     pub fn poll_transmit(&mut self, now: Instant, buf: &mut [u8]) -> Option<(SocketAddr, usize)> {
         self.tx_ecn = 0;
+        self.tx_local = None;
         if let Some((to, p)) = self.stateless.pop_front()
             && p.len() <= buf.len()
         {
@@ -641,6 +686,7 @@ impl Endpoint {
                 self.sticky = Some((h, left - 1));
             }
             self.tx_ecn = e.conn.tx_ecn();
+            self.tx_local = e.conn.tx_local();
             return Some((e.conn.tx_dest().unwrap_or(e.remote), n));
         }
         // Round robin over the connections that may have something to send, starting after the
@@ -659,6 +705,7 @@ impl Endpoint {
                 self.rr = h.0 + 1;
                 self.sticky = Some((h, BURST - 1));
                 self.tx_ecn = e.conn.tx_ecn();
+                self.tx_local = e.conn.tx_local();
                 return Some((e.conn.tx_dest().unwrap_or(e.remote), n));
             }
             self.touched.remove(&h);

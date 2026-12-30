@@ -88,7 +88,7 @@ impl Failed {
         }
     }
 
-    /// The path answered. While it is on trial it is pinged often.
+    /// The path answered. Its trial starts with frequent pings.
     pub(crate) fn on_answer(&mut self, now: Instant, pto: Duration) {
         self.heard = now;
         if self.good_since.is_none() {
@@ -109,9 +109,7 @@ impl Failed {
         if now < self.next_ping {
             return false;
         }
-        if self.good_since.is_none() {
-            self.ping_gap = (self.ping_gap * 2).min(PING_GAP_MAX);
-        }
+        self.ping_gap = (self.ping_gap * 2).min(PING_GAP_MAX);
         self.next_ping = now + self.ping_gap;
         true
     }
@@ -238,5 +236,29 @@ mod tests {
         }
         h.on_failed(at(now + 1));
         assert_eq!(h.time(), HOLD_MIN);
+    }
+
+    /// A trial can last a minute, on a link that may be metered.
+    #[test]
+    fn a_long_trial_is_pinged_once_a_second() {
+        let pto = Duration::from_millis(100);
+        let mut now = Instant::from_micros(1_000_000);
+        let end = now + Duration::from_secs(60);
+        let mut f = super::Failed::new(0, now, pto);
+        f.on_answer(now, pto);
+        let mut pings = vec![];
+        while now < end {
+            if f.ping_due(now) {
+                pings.push(now);
+                f.on_answer(now, pto);
+            }
+            now = f.next_ping;
+        }
+        let first = pings[1].saturating_since(pings[0]);
+        assert!(
+            first <= pto * 2,
+            "starts at the pace of the path: {first:?}"
+        );
+        assert!((60..=65).contains(&pings.len()), "{}", pings.len());
     }
 }

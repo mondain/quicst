@@ -127,14 +127,15 @@ impl<C: Controller> Recovery<C> {
     /// Since when 1-RTT packets have been waiting for an acknowledgement without any progress:
     /// the last time something new was acknowledged, or the time the oldest ack-eliciting packet
     /// still outstanding was sent if that is later. `None` with nothing outstanding. Unlike the
-    /// probe timer, sending more does not move it.
+    /// probe timer, sending more does not move it. Path MTU probes do not count: they may be too
+    /// large to arrive.
     pub fn silence_since(&self) -> Option<Instant> {
         let s = &self.spaces[Space::Application as usize];
         if s.ack_eliciting_in_flight == 0 {
             return None;
         }
         let oldest = (s.entries.iter())
-            .find(|e| e.state == State::Sent && e.pkt.ack_eliciting)?
+            .find(|e| e.state == State::Sent && e.pkt.ack_eliciting && !e.pkt.mtu_probe)?
             .pkt
             .time_sent;
         Some(self.last_progress.map_or(oldest, |t| t.max(oldest)))

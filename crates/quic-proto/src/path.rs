@@ -537,6 +537,10 @@ pub(crate) struct Path {
     pub(crate) status_seq_tx: Option<u64>,
     /// Send a PING.
     pub(crate) ping: bool,
+    /// Last time anything arrived here or a keep-alive ping was sent.
+    pub(crate) quiet_since: Instant,
+    pub(crate) packets_sent: u64,
+    pub(crate) packets_lost: u64,
     /// Our address on this path, if the I/O layer told us.
     pub(crate) local: Option<SocketAddr>,
     /// Where the peer is: its source address on this path.
@@ -585,6 +589,9 @@ impl Path {
             advertised_backup: false,
             status_seq_tx: None,
             ping: false,
+            quiet_since: Instant::ZERO,
+            packets_sent: 0,
+            packets_lost: 0,
             local: None,
             remote: None,
             prev_addr: None,

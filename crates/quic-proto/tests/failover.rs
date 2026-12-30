@@ -1,8 +1,9 @@
 //! Failover to a standby path (RFC 10069 leaves the policy to us). Two links of 25 ms each way.
 //! Every transfer checks that the bytes arrive exactly once and in order.
+#![allow(clippy::field_reassign_with_default)] // `Config` is non-exhaustive
 mod common;
 use common::multi::MultiNet;
-use quicst_proto::{Dir, Event, Instant, PathState};
+use quicst_proto::{Config, Dir, Event, Instant, PathState};
 use std::time::Duration;
 
 /// The most the probe timeout can be on these links once the round-trip time is known: 50 ms, four
@@ -509,4 +510,209 @@ fn failover_with_random_loss_on_both_links() {
         }
         flow.finish(&mut net, secs(60));
     }
+}
+
+// ---- the standby --------------------------------------------------------------------------
+
+/// Client and server datagrams on link 1, as (seconds since `since`, from the client).
+fn on_standby(net: &MultiNet, since: Instant) -> Vec<(f64, bool)> {
+    let sent = (net.log.iter()).filter(|s| s.link == 1 && s.at >= since);
+    sent.map(|s| (s.at.saturating_since(since).as_secs_f64(), s.from_client))
+        .collect()
+}
+
+#[test]
+fn the_client_pings_an_idle_standby_every_15_s() {
+    let mut net = with_standby(true);
+    let mut flow = Flow::frames(&mut net, true);
+    let since = net.now;
+    flow.run(&mut net, secs(50));
+    let sent = on_standby(&net, since);
+    let pings: Vec<_> = sent.iter().filter(|s| s.1).map(|s| s.0).collect();
+    assert_eq!(pings.len(), 3, "{sent:?}");
+    for w in pings.windows(2) {
+        assert!((15.0..15.2).contains(&(w[1] - w[0])), "{pings:?}");
+    }
+    // The server only answers.
+    assert_eq!(sent.len(), 6, "{sent:?}");
+    assert!(sent.chunks(2).all(|c| c[0].1 && !c[1].1), "{sent:?}");
+}
+
+#[test]
+fn path_keep_alive_zero_never_pings() {
+    let mut c = Config::default();
+    c.max_paths = 2;
+    c.path_keep_alive = Duration::ZERO;
+    let mut net = MultiNet::connected_with(c.clone(), c);
+    net.open_usable(true);
+    net.run_for(ms(500));
+    let mut flow = Flow::frames(&mut net, true);
+    let since = net.now;
+    flow.run(&mut net, secs(50));
+    assert!(on_standby(&net, since).is_empty());
+}
+
+/// A standby is not a reason to keep a connection nobody uses.
+#[test]
+fn standby_pings_stop_so_the_connection_idles_out() {
+    for keep_alive in [false, true] {
+        let mut c = Config::default();
+        c.max_paths = 2;
+        let mut client = c.clone();
+        if keep_alive {
+            client.keep_alive_interval = secs(10);
+        }
+        let mut net = MultiNet::connected_with(client, c);
+        net.open_usable(true);
+        let mut flow = Flow::frames(&mut net, true);
+        flow.run(&mut net, secs(1));
+        flow.finish(&mut net, secs(1));
+        let idle = net.now;
+        let closed = |n: &mut MultiNet| n.client.is_closed() && n.server().is_closed();
+        if keep_alive {
+            // The application asked for the connection to stay, and the standby stays with it.
+            net.run_for(secs(120));
+            assert!(!closed(&mut net));
+            let late = |s: &(f64, bool)| s.0 > 100.0;
+            assert!(on_standby(&net, idle).iter().any(late));
+        } else {
+            assert!(net.run_until(secs(61), closed));
+            assert!(net.now.saturating_since(idle) >= secs(30));
+        }
+    }
+}
+
+/// Nor is one that comes and goes, whose probes are answered every now and then.
+#[test]
+fn a_flapping_standby_does_not_keep_an_unused_connection() {
+    for period in [2_000, 3_000, 4_500] {
+        let mut net = with_standby(true);
+        let mut flow = Flow::frames(&mut net, true);
+        flow.run(&mut net, secs(1));
+        flow.finish(&mut net, secs(1));
+        let idle = net.now;
+        let mut up = true;
+        while !(net.client.is_closed() && net.server().is_closed()) {
+            let unused = net.now.saturating_since(idle);
+            // Pings end after 30 s; what they left unanswered is retried for a while.
+            assert!(unused < secs(120), "still open, period {period}");
+            up = !up;
+            net.links[1].up_c2s = up;
+            net.links[1].up_s2c = up;
+            // Something for the path to miss, as an application watching its interfaces would do.
+            if !up && unused < secs(20) {
+                let _ = net.client.ping_path(1);
+                let _ = net.server().ping_path(1);
+            }
+            net.run_for(ms(period));
+        }
+    }
+}
+
+/// Before it is needed: a transfer that moves there continues at full size.
+#[test]
+fn the_standby_finds_its_own_mtu() {
+    let mut net = MultiNet::connected(2);
+    net.links[1].mtu = 1350;
+    net.open_usable(true);
+    net.run_for(secs(2));
+    let size = |net: &MultiNet, id: u32| {
+        let p = net.client.paths().into_iter().find(|p| p.id == id);
+        p.unwrap().max_datagram_size
+    };
+    assert_eq!(size(&net, 0), 1452);
+    let found = size(&net, 1);
+    assert!((1330..=1350).contains(&found), "{found}");
+}
+
+#[test]
+fn a_lost_mtu_probe_does_not_move_traffic() {
+    let mut net = MultiNet::connected(2);
+    net.links[1].mtu = 1350;
+    net.client.set_path_backup(0, true).unwrap();
+    net.open_usable(false);
+    assert!(net.run_until(secs(1), |n| n.client.selected_path() == 1));
+    let moved = |n: &mut MultiNet| n.client.selected_path() != 1;
+    assert!(!net.run_until(secs(3), moved), "at {:?}", net.now);
+    assert!(net.client.stats().mtu_probes_lost > 0);
+}
+
+/// A path that goes quiet with a probe in flight still finds its size once it answers again.
+#[test]
+fn the_mtu_search_survives_a_short_silence() {
+    let mut net = MultiNet::connected(2);
+    net.links[1].mtu = 1350;
+    net.open_usable(true);
+    let probe = |n: &mut MultiNet| {
+        (n.log.iter()).any(|s| s.link == 1 && s.from_client && s.data.len() == 1389)
+    };
+    assert!(net.run_until(secs(1), probe));
+    net.links[1].up_s2c = false;
+    net.client.ping_path(1).unwrap();
+    let suspect = |n: &mut MultiNet| n.client.path_state(1) == Some(PathState::Suspect);
+    assert!(net.run_until(secs(1), suspect));
+    net.links[1].up_s2c = true;
+    net.run_for(secs(2));
+    let p = net.client.paths().into_iter().find(|p| p.id == 1).unwrap();
+    assert_eq!(p.state, PathState::Usable);
+    assert!(
+        (1330..=1350).contains(&p.max_datagram_size),
+        "{}",
+        p.max_datagram_size
+    );
+}
+
+#[test]
+fn max_datagram_payload_follows_the_selected_path() {
+    let mut net = MultiNet::connected(2);
+    net.links[1].mtu = 1210;
+    net.open_usable(true);
+    net.run_for(secs(2));
+    let before = net.client.max_datagram_payload().unwrap();
+    let now = net.now;
+    net.client.path_down(now, 0).unwrap();
+    let after = net.client.max_datagram_payload().unwrap();
+    assert!(
+        after < before && after <= 1210 - 40,
+        "{before} then {after}"
+    );
+}
+
+/// It would otherwise block the queue for good.
+#[test]
+fn a_datagram_too_large_for_the_new_path_is_dropped_and_counted() {
+    let mut net = MultiNet::connected(2);
+    net.links[1].mtu = 1210;
+    net.open_usable(true);
+    net.run_for(secs(2));
+    let big = net.client.max_datagram_payload().unwrap();
+    assert!(net.client.send_datagram(vec![1; big]));
+    assert!(net.client.send_datagram(vec![2; 100]));
+    let now = net.now;
+    net.client.path_down(now, 0).unwrap();
+    net.run_for(ms(100));
+    assert_eq!(net.server().recv_datagram(), Some(vec![2; 100]));
+    assert_eq!(net.server().recv_datagram(), None);
+    assert_eq!(net.client.stats().datagrams_too_large, 1);
+}
+
+#[test]
+fn paths_describes_every_path() {
+    let mut net = with_standby(true);
+    let mut flow = Flow::frames(&mut net, true);
+    flow.run(&mut net, secs(1));
+    let client = net.client.paths();
+    let ids: Vec<_> = client.iter().map(|p| (p.id, p.state, p.backup)).collect();
+    let usable = PathState::Usable;
+    assert_eq!(ids, [(0, usable, false), (1, usable, true)]);
+    for (p, l) in client.iter().zip(&net.links) {
+        assert_eq!((p.local, p.remote), (Some(l.addr), Some(net.server_addr)));
+        assert!((ms(50)..ms(60)).contains(&p.rtt), "{:?}", p.rtt);
+        assert!(p.congestion_window >= 12_000 && p.packets_lost == 0);
+    }
+    assert!(client[0].packets_sent > client[1].packets_sent);
+    let server = net.server().paths();
+    assert!(!server[0].peer_backup && server[1].peer_backup);
+    assert_eq!(server[1].remote, Some(net.links[1].addr));
+    flow.finish(&mut net, secs(1));
 }

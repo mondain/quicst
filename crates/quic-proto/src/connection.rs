@@ -3,7 +3,7 @@
 mod multipath;
 
 use multipath::{Lifecycle, PendingPaths, ids_of};
-pub use multipath::{PathError, PathState};
+pub use multipath::{PathError, PathInfo, PathState};
 
 use crate::crypto::{DirKeys, TAG_LEN};
 use crate::path::{
@@ -142,12 +142,13 @@ pub struct Config {
     /// Server: most connections still handshaking before the endpoint answers every new Initial
     /// with a Retry, whether or not Retry is switched on.
     pub max_pending_handshakes: usize,
-    /// Unstable, not finished: network paths the connection may use at once (RFC 10069). 1 is off,
-    /// more than 8 counts as 8.
-    #[doc(hidden)]
+    /// Network paths the connection may use at once (RFC 10069), if the peer offers multipath
+    /// too. 1, the default, turns it off; more than 8 counts as 8. One path carries the data and
+    /// the others stand by: see [`Connection::open_path`].
     pub max_paths: u32,
-    /// Unstable, not finished: how often an unused path is pinged (zero: never).
-    #[doc(hidden)]
+    /// Client: ping a path that is standing by after this long without hearing from it, which
+    /// keeps NAT bindings alive and finds a dead standby before it is needed (zero: never). The
+    /// pings stop when the connection itself has carried nothing for the idle timeout.
     pub path_keep_alive: Duration,
 }
 
@@ -536,6 +537,9 @@ pub struct Stats {
     pub key_updates: u64,
     /// Times the datagram size fell back to the minimum after repeated probe timeouts.
     pub pmtu_black_holes: u64,
+    /// Queued datagrams dropped because the path in use no longer takes their size: it changed, or
+    /// its MTU shrank.
+    pub datagrams_too_large: u64,
 }
 
 /// A QUIC connection. Feed it datagrams and time; collect datagrams and events.
@@ -630,6 +634,10 @@ pub struct Connection {
     datagrams_out_bytes: usize,
     // timers and close
     pub(crate) last_activity: Instant,
+    /// Last time stream data, a datagram or a keep-alive went either way.
+    last_use: Instant,
+    /// One of those is in the packet being built or read.
+    in_use: bool,
     /// When the connection was created, for the handshake deadline.
     created: Instant,
     eliciting_since_activity: bool,
@@ -869,6 +877,8 @@ impl Connection {
             datagrams_out: VecDeque::new(),
             datagrams_out_bytes: 0,
             last_activity: now,
+            last_use: now,
+            in_use: false,
             created: now,
             eliciting_since_activity: false,
             idle: cfg.max_idle_timeout,
@@ -1381,6 +1391,7 @@ impl Connection {
             self.zero_rtt.received += 1;
         }
         self.last_activity = now;
+        self.paths[pi].quiet_since = now;
         self.eliciting_since_activity = false;
         if self.side == Side::Client && !self.peer_cid_set && i < 2 {
             self.paths[pi].ids.dcid = peer_scid;
@@ -1422,6 +1433,13 @@ impl Connection {
                 }
             };
             eliciting |= frame.is_ack_eliciting();
+            self.in_use |= match frame {
+                Frame::Stream(_) | Frame::Datagram(_) => true,
+                // On the path in use this is the peer's keep-alive. Elsewhere it only asks
+                // whether the path works.
+                Frame::Ping => pi == self.main,
+                _ => false,
+            };
             non_probing |= !matches!(
                 frame,
                 Frame::Padding(_)
@@ -1456,6 +1474,9 @@ impl Connection {
             if self.paths[pi].remote != Some(from) {
                 self.on_path_change(pi, now, from, data_len);
             }
+        }
+        if std::mem::take(&mut self.in_use) {
+            self.last_use = now;
         }
         self.register_received(pi, i, pn, eliciting, now);
         if i == 2 && eliciting && self.paths.several() {
@@ -2361,6 +2382,7 @@ impl Connection {
             }
         }
         self.stats.packets_lost += lost.len() as u64;
+        self.paths[pi].packets_lost += lost.len() as u64;
         for p in &lost {
             if p.cookie == 2 && self.paths[pi].sent_frames.take_mark(p.pn) {
                 self.paths[pi].ecn.lost += 1;
@@ -2377,11 +2399,12 @@ impl Connection {
         }
         for p in &lost {
             if let Some(recs) = self.paths[pi].sent_frames.remove(&(p.cookie, p.pn)) {
-                if recs.rescued {
-                    continue;
-                }
+                let rescued = recs.rescued;
                 for r in recs {
-                    self.on_rec_lost(pi, p.cookie as usize, r);
+                    // What was rescued is on its way again, except probes, which never are.
+                    if !rescued || matches!(r, Rec::MtuProbe(_)) {
+                        self.on_rec_lost(pi, p.cookie as usize, r);
+                    }
                 }
             }
         }
@@ -2619,6 +2642,7 @@ impl Connection {
         }
         if self.keep_alive_deadline().is_some_and(|t| now >= t) {
             self.pending.ping = true;
+            self.last_use = now;
         }
         let mut from = 0;
         while let Some(s) = self.paths.next_slot(from) {
@@ -3989,6 +4013,10 @@ impl Connection {
             }
         }
         self.stats.packets_sent += 1;
+        self.paths[pi].packets_sent += 1;
+        if std::mem::take(&mut self.in_use) {
+            self.last_use = now;
+        }
         let in_flight = eliciting || padded;
         if mtu_probe {
             self.paths[pi].recovery.on_mtu_probe_sent(
@@ -4033,7 +4061,14 @@ impl Connection {
         let room = |w: &Writer<'_>| end.saturating_sub(w.position());
         while let Some(d) = self.datagrams_out.front() {
             if room(w) < d.len() + 4 {
-                break;
+                if d.len() + 40 <= self.paths[self.main].mtu {
+                    break;
+                }
+                // It fitted when it was queued. Now it never will, and it would block the rest.
+                self.stats.datagrams_too_large += 1;
+                self.datagrams_out_bytes -= d.len();
+                self.datagrams_out.pop_front();
+                continue;
             }
             let _ = w.u8(0x31);
             let _ = w.varint_u64(d.len() as u64);
@@ -4115,6 +4150,7 @@ impl Connection {
                 self.events.push_back(Event::StreamDrained(id));
             }
         }
+        self.in_use |= eliciting;
         eliciting
     }
 

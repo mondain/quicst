@@ -279,6 +279,10 @@ fn a_path_that_never_answers_is_abandoned() {
     assert_eq!(net.open_usable(false), 2);
 }
 
+fn remote_of(c: &quicst_proto::Connection, id: u32) -> Option<std::net::SocketAddr> {
+    c.paths().iter().find(|p| p.id == id)?.remote
+}
+
 /// RFC 10069 section 3.1.2: a new address on a known path ID moves that path and no other.
 #[test]
 fn rebinding_moves_only_its_own_path() {
@@ -288,8 +292,8 @@ fn rebinding_moves_only_its_own_path() {
     net.links[1].nat = Some(moved);
     net.client.ping_path(1).unwrap();
     net.run_for(secs(1));
-    assert_eq!(net.server().path_remote(1), Some(moved));
-    assert_eq!(net.server().path_remote(0), Some(net.links[0].addr));
+    assert_eq!(remote_of(net.server(), 1), Some(moved));
+    assert_eq!(remote_of(net.server(), 0), Some(net.links[0].addr));
     assert_eq!(net.server().path_state(1), Some(PathState::Usable));
     send_over(&mut net, 100_000, secs(5));
 }

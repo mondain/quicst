@@ -298,3 +298,13 @@ fn silence_counts_from_the_last_progress_not_the_last_send() {
     send(&mut r, Space::Application, 5, 500);
     assert_eq!(r.silence_since(), Some(t(500)));
 }
+
+/// A path MTU probe may well be too large for the path: its loss says nothing about the rest.
+#[test]
+fn an_unanswered_mtu_probe_is_not_silence() {
+    let mut r = rec(true);
+    r.on_mtu_probe_sent(Space::Application, 0, t(0), 1452, 0);
+    assert_eq!(r.silence_since(), None);
+    send(&mut r, Space::Application, 1, 30);
+    assert_eq!(r.silence_since(), Some(t(30)));
+}

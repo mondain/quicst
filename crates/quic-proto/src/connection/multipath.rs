@@ -61,6 +61,36 @@ pub enum PathState {
     Closing,
 }
 
+/// One network path of a connection, as [`Connection::paths`] describes it.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct PathInfo {
+    /// The path ID; the connection starts on path 0.
+    pub id: u32,
+    /// Where it is in its life.
+    pub state: PathState,
+    /// Our address, if the I/O layer named one.
+    pub local: Option<SocketAddr>,
+    /// The peer's address.
+    pub remote: Option<SocketAddr>,
+    /// The application marked it as a backup.
+    pub backup: bool,
+    /// The peer asks us to treat it as a backup.
+    pub peer_backup: bool,
+    /// Smoothed round-trip time.
+    pub rtt: Duration,
+    /// Congestion window in bytes.
+    pub congestion_window: u64,
+    /// Bytes sent and not yet acknowledged or declared lost.
+    pub bytes_in_flight: u64,
+    /// Datagram size in use.
+    pub max_datagram_size: usize,
+    /// 1-RTT packets sent, and on path 0 those of the handshake.
+    pub packets_sent: u64,
+    /// Packets declared lost, path MTU probes included.
+    pub packets_lost: u64,
+}
+
 /// Multipath frames waiting to be sent.
 #[derive(Default)]
 pub(crate) struct PendingPaths {
@@ -216,9 +246,54 @@ impl Connection {
         }
     }
 
-    /// The peer's address on path `id`.
-    pub fn path_remote(&self, id: u32) -> Option<SocketAddr> {
-        self.paths[self.paths.find(id)?].remote
+    /// Every path that is open or closing, in no particular order.
+    pub fn paths(&self) -> Vec<PathInfo> {
+        (self.paths.slots())
+            .map(|s| {
+                let p = &self.paths[s];
+                PathInfo {
+                    id: p.id,
+                    state: self.state_of(s),
+                    local: p.local,
+                    remote: p.remote,
+                    backup: p.backup,
+                    peer_backup: p.ids.peer_backup,
+                    rtt: p.recovery.rtt().smoothed(),
+                    congestion_window: p.recovery.window(),
+                    bytes_in_flight: p.recovery.bytes_in_flight(),
+                    max_datagram_size: p.mtu,
+                    packets_sent: p.packets_sent,
+                    packets_lost: p.packets_lost,
+                }
+            })
+            .collect()
+    }
+
+    /// Sending from `local` to `remote` fails: take the paths between them down. Returns false,
+    /// and changes nothing, if there is no such path or no other to go on with.
+    pub(crate) fn send_failed(
+        &mut self,
+        now: Instant,
+        local: SocketAddr,
+        remote: SocketAddr,
+    ) -> bool {
+        let here = |c: &Self, s: usize| {
+            let p = &c.paths[s];
+            p.local == Some(local) && p.remote == Some(remote) && p.closing.is_none()
+        };
+        let hit: Vec<u32> = (self.paths.slots())
+            .filter(|&s| here(self, s))
+            .map(|s| self.paths[s].id)
+            .collect();
+        let others = (self.paths.slots())
+            .any(|s| !here(self, s) && self.paths[s].closing.is_none() && self.paths[s].validated);
+        if hit.is_empty() || !others {
+            return false;
+        }
+        for id in hit {
+            let _ = self.path_down(now, id);
+        }
+        true
     }
 
     /// Whether the server forbids reaching `to` from a new address (RFC 9000 section 18.2,
@@ -308,6 +383,7 @@ impl Connection {
         p.mtu_search.hi = self.largest_probe();
         p.local = local;
         p.remote = remote;
+        p.quiet_since = now;
         self.paths.insert(p)
     }
 
@@ -439,7 +515,8 @@ impl Connection {
         }
         match self.paths[slot].health {
             Health::Good if self.paths[slot].validated && self.other_usable(slot) => {
-                self.silent_at(slot)
+                let ping = self.standby_ping_at(slot);
+                self.silent_at(slot).into_iter().chain(ping).min()
             }
             Health::Good => None,
             Health::Suspect { until, .. } => Some(until),
@@ -452,6 +529,22 @@ impl Connection {
                     .min()
             }
         }
+    }
+
+    /// Whether the connection has carried anything of its own lately. If not, pings on its paths
+    /// must not keep it from idling out.
+    fn in_use_at(&self, t: Instant) -> bool {
+        self.idle.is_zero() || t < self.last_use + self.idle
+    }
+
+    /// When to ping a path that stands by (client).
+    fn standby_ping_at(&self, slot: usize) -> Option<Instant> {
+        let every = self.cfg.path_keep_alive;
+        if self.side == Side::Server || every.is_zero() || slot == self.main {
+            return None;
+        }
+        let at = self.paths[slot].quiet_since + every;
+        self.in_use_at(at).then_some(at)
     }
 
     /// A failed path is abandoned after the idle timeout, while there is another.
@@ -467,7 +560,11 @@ impl Connection {
         let silent = self.silent_at(slot).is_some_and(|t| now >= t);
         let next_pn = self.paths[slot].pn.next_pn;
         match self.paths[slot].health {
-            Health::Good => self.suspect_path(slot, now),
+            Health::Good if silent => self.suspect_path(slot, now),
+            Health::Good => {
+                self.paths[slot].quiet_since = now;
+                self.paths[slot].ping = true;
+            }
             Health::Suspect { .. } => self.fail_path(slot, now),
             Health::Failed(mut f) => {
                 if self.give_up_at(slot, &f).is_some_and(|t| now >= t) {
@@ -482,7 +579,7 @@ impl Connection {
                         return;
                     }
                 }
-                if f.ping_due(now) {
+                if f.ping_due(now) && self.in_use_at(now) {
                     let pn = &mut self.paths[slot].pn;
                     pn.probe = pn.probe.max(1);
                 }
