@@ -31,6 +31,9 @@ const MAX_QUEUED_DATAGRAMS: usize = 1024;
 const MAX_QUEUED_DATAGRAM_BYTES: usize = 1 << 20;
 const MIN_INITIAL: usize = 1200;
 
+/// Most paths one connection may use at once, whatever the configuration says.
+const MAX_PATHS: u32 = 8;
+
 // Transport error codes, RFC 9000 section 20.1.
 const NO_ERROR: u64 = 0;
 const FLOW_CONTROL_ERROR: u64 = 3;
@@ -129,6 +132,13 @@ pub struct Config {
     /// Server: most connections still handshaking before the endpoint answers every new Initial
     /// with a Retry, whether or not Retry is switched on.
     pub max_pending_handshakes: usize,
+    /// Unstable, not finished: network paths the connection may use at once (RFC 10069). 1 is off,
+    /// more than 8 counts as 8.
+    #[doc(hidden)]
+    pub max_paths: u32,
+    /// Unstable, not finished: how often an unused path is pinged (zero: never).
+    #[doc(hidden)]
+    pub path_keep_alive: Duration,
 }
 
 impl Default for Config {
@@ -157,6 +167,8 @@ impl Default for Config {
             handshake_timeout: Duration::from_secs(10),
             max_connections: 100_000,
             max_pending_handshakes: 4_096,
+            max_paths: 1,
+            path_keep_alive: Duration::from_secs(15),
         }
     }
 }
@@ -538,8 +550,14 @@ pub struct Connection {
     /// Packet number state of the Initial and Handshake spaces; 1-RTT numbers belong to the path.
     hs_pn: [PnState; 2],
     /// The path the connection started on.
-    path0: Path,
-    peer: Option<TransportParams>,
+    pub(crate) path0: Path,
+    pub(crate) peer: Option<TransportParams>,
+    /// Both sides offered multipath.
+    multipath: bool,
+    /// Highest path ID the peer may use, as we told it.
+    pub(crate) max_path_id_local: u32,
+    /// Highest path ID the peer lets us use.
+    pub(crate) max_path_id_peer: u32,
     write_level: usize,
     handshake_done: bool,
     confirmed: bool,
@@ -758,6 +776,9 @@ impl Connection {
             hs_pn: [PnState::new(), PnState::new()],
             path0: Path::new(scid, dcid, recovery, mtu, cfg.ecn),
             peer: None,
+            multipath: false,
+            max_path_id_local: path_limit(&cfg).unwrap_or(0),
+            max_path_id_peer: 0,
             write_level: 0,
             handshake_done: false,
             confirmed: false,
@@ -912,6 +933,11 @@ impl Connection {
     /// The largest DATAGRAM frame the peer accepts (its transport parameter), if any.
     pub fn peer_max_datagram_frame_size(&self) -> Option<u64> {
         self.peer.as_ref()?.max_datagram_frame_size.map(|v| v.get())
+    }
+
+    /// Whether both sides offered multipath (RFC 10069) and the handshake is complete.
+    pub fn multipath_active(&self) -> bool {
+        self.multipath && self.handshake_done
     }
 
     /// Whether the peer offered reliable stream reset (RESET_STREAM_AT).
@@ -1148,6 +1174,12 @@ impl Connection {
         peer_scid: ConnectionId,
     ) {
         let early = self.zero_rtt.rx;
+        if i == 2 && !early && !self.handshake_done && path_limit(&self.cfg).is_some() {
+            // Overtook the end of the handshake (RFC 9001 section 5.7): the peer's parameters are
+            // not in force yet, so its multipath frames would look like errors. It resends.
+            self.stats.dropped_packets += 1;
+            return;
+        }
         let Some(keys) = (if early {
             self.zero_rtt.recv.as_ref()
         } else {
@@ -1863,8 +1895,8 @@ impl Connection {
         {
             match TransportParams::parse(raw) {
                 Ok(p) => {
-                    if let Err(why) = self.validate_peer_params(&p) {
-                        self.close_with(now, TRANSPORT_PARAMETER_ERROR, false, why.to_string());
+                    if let Err((code, why)) = self.validate_peer_params(&p) {
+                        self.close_with(now, code, false, why.to_string());
                         return;
                     }
                     self.zero_rtt.early_params = false;
@@ -1880,19 +1912,29 @@ impl Connection {
         }
     }
 
-    fn validate_peer_params(&self, p: &TransportParams) -> Result<(), &'static str> {
+    pub(crate) fn validate_peer_params(&self, p: &TransportParams) -> Result<(), Fail> {
+        let bad = |why| Err((TRANSPORT_PARAMETER_ERROR, why));
+        if p.initial_max_path_id.is_some()
+            && path_limit(&self.cfg).is_some()
+            && self.path0.dcid.is_empty()
+        {
+            return Err((
+                PROTOCOL_VIOLATION,
+                "multipath with a zero-length connection ID",
+            ));
+        }
         if p.initial_source_connection_id != Some(self.path0.dcid) {
-            return Err("initial_source_connection_id mismatch");
+            return bad("initial_source_connection_id mismatch");
         }
         if self.side == Side::Server && p.preferred_address.is_some() {
-            return Err("preferred_address from a client");
+            return bad("preferred_address from a client");
         }
         if self.side == Side::Client {
             if p.original_destination_connection_id != Some(self.orig_odcid) {
-                return Err("original_destination_connection_id mismatch");
+                return bad("original_destination_connection_id mismatch");
             }
             if p.retry_source_connection_id != self.retry_scid {
-                return Err("retry_source_connection_id mismatch");
+                return bad("retry_source_connection_id mismatch");
             }
         }
         Ok(())
@@ -1954,6 +1996,14 @@ impl Connection {
         let peer_mtu = p.effective_max_udp_payload_size().min(usize::MAX as u64) as usize;
         self.path0.mtu = self.path0.mtu.min(peer_mtu).max(MIN_INITIAL.min(peer_mtu));
         self.path0.mtu_search.hi = self.cfg.max_mtu.min(peer_mtu);
+        // Remembered parameters say nothing about multipath (RFC 10069 section 2.1).
+        if !self.zero_rtt.early_params
+            && path_limit(&self.cfg).is_some()
+            && let Some(n) = p.initial_max_path_id
+        {
+            self.multipath = true;
+            self.max_path_id_peer = u32::try_from(n.get()).unwrap_or(u32::MAX);
+        }
         self.peer = Some(p);
     }
 
@@ -3960,6 +4010,12 @@ pub struct ServerOrigin {
     pub address_validated: bool,
 }
 
+/// The highest path ID a configuration allows at the start, or `None` if it does not offer
+/// multipath.
+fn path_limit(cfg: &Config) -> Option<u32> {
+    (cfg.max_paths > 1).then(|| cfg.max_paths.min(MAX_PATHS) - 1)
+}
+
 fn encode_params(
     cfg: &Config,
     side: Side,
@@ -3982,6 +4038,7 @@ fn encode_params(
         c.active_connection_id_limit = v(cfg.active_cid_limit.max(2));
         c.max_datagram_frame_size = cfg.max_datagram_frame_size.and_then(v);
         c.reset_stream_at = cfg.reliable_reset;
+        c.initial_max_path_id = path_limit(cfg).map(VarInt::from_u32);
         c
     };
     if side == Side::Server {
