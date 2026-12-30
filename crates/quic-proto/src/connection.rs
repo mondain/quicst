@@ -3915,7 +3915,8 @@ impl Connection {
         let paced = *plan == [2]
             && self.state == State::Established
             && self.paths[pi].pn.probe == 0
-            && !self.paths[pi].pn.ack_due(now);
+            && !self.paths[pi].pn.ack_due(now)
+            && !(self.paths.several() && self.acks_of_others_wait(pi, now));
         if paced && let Some(rate) = self.pacing_rate(pi) {
             let mtu = self.paths[pi].mtu as u64;
             if let Some(t) = self.paths[pi].pacer.delay(now, mtu, rate, mtu) {

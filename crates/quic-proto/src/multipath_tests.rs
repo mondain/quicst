@@ -645,3 +645,32 @@ fn a_late_answer_to_an_earlier_question_counts() {
     );
     assert_eq!(c.paths[slot].asked.len(), 2, "still waiting for the others");
 }
+
+/// Found by fuzzing: the last ACK of a closing path goes out on the path in use. Pacing must not
+/// hold it, or its timer stays due and a driver spins until the pacer lets go.
+#[test]
+fn pacing_does_not_hold_the_ack_of_a_closing_path() {
+    let mut net = MultiNet::connected(2);
+    net.open_usable(true);
+    net.run_for(ms(500));
+    let id = net.client.open_stream(crate::Dir::Uni).unwrap();
+    net.client.stream_write(id, &vec![0; 1 << 20]).unwrap();
+    // Until the pacer holds the transfer back.
+    assert!(net.run_until(Duration::from_secs(2), |n| {
+        n.client.paths[0].pacer_wake.is_some_and(|t| t > n.now)
+    }));
+    let now = net.now;
+    let c = &mut net.client;
+    c.abandon_path(now, 1, 0).unwrap();
+    let mut buf = [0; 2048];
+    while c.poll_transmit(now, &mut buf).is_some() {}
+    assert!(c.paths[0].pacer_wake.is_some_and(|t| t > now), "paced");
+    // A packet that was still on its way arrived there.
+    let slot = c.paths.find(1).unwrap();
+    c.paths[slot].pn.ack_eliciting_unacked = 1;
+    c.paths[slot].pn.ack_deadline = Some(now);
+    c.handle_timeout(now);
+    assert!(c.poll_transmit(now, &mut buf).is_some(), "the ACK");
+    while c.poll_transmit(now, &mut buf).is_some() {}
+    assert!(c.poll_timeout().is_none_or(|t| t > now), "still due");
+}
