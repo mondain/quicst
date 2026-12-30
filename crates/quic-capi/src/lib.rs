@@ -75,6 +75,12 @@ pub const QS_EV_STREAM_CLOSED: u32 = 10;
 pub const QS_EV_STREAM_DRAINED: u32 = 11;
 /// Server: a WebTransport session request awaits `qs_wt_accept` or `qs_wt_reject`.
 pub const QS_EV_WT_REQUEST: u32 = 12;
+/// The network path `stream` was validated and can carry data.
+pub const QS_EV_PATH_USABLE: u32 = 13;
+/// The network path `stream` does not deliver; it is used again once it does.
+pub const QS_EV_PATH_FAILED: u32 = 14;
+/// The network path `stream` is gone: abandoned by either side with `code`, or never validated.
+pub const QS_EV_PATH_CLOSED: u32 = 15;
 
 /// What `qs_wt_get` reads.
 pub const QS_WT_PATH: c_int = 1;
@@ -157,7 +163,23 @@ pub struct QsConfig {
     /// Server: treat connections that negotiate the `h3` ALPN as WebTransport (default 0).
     /// Needs `h3` in `alpn`; datagrams and reliable reset are then on.
     pub enable_webtransport: c_int,
+    /// Unused. It lies where older versions of the struct had padding, which may hold anything.
+    #[doc(hidden)]
+    pub reserved: u32,
+    /// Network paths a connection may use at once (RFC 10069) if the peer offers multipath too;
+    /// 0 and 1 (default) turn it off, the most is 8.
+    pub max_paths: u32,
+    /// Client: ping a path that stands by after this long without hearing from it (default
+    /// 15000); 0 = never.
+    pub path_keep_alive_ms: u32,
 }
+
+/// Bytes of `QsConfig` that version 0.5.1 had. Programs built with a header up to that version
+/// have room for no more when they call [`qs_config_default`].
+const CONFIG_0_5_1: usize = {
+    let end = std::mem::offset_of!(QsConfig, enable_webtransport) + size_of::<c_int>();
+    end.next_multiple_of(align_of::<usize>())
+};
 
 /// One event from `qs_next_event`.
 #[repr(C)]
@@ -221,6 +243,10 @@ pub struct QsEndpoint {
     driver: Option<Driver>,
     send_many: bool,
     recv_many: bool,
+    /// Sockets made for further paths, by connection and path ID.
+    path_sockets: HashMap<(u64, u32), SocketAddr>,
+    /// Those of paths that are gone, to be closed at the end of `qs_poll`.
+    unused_sockets: Vec<SocketAddr>,
     start: Wall,
     events: VecDeque<QsEvent>,
     closed: HashMap<u64, String>,
@@ -429,6 +455,8 @@ fn build(cfg: &QsConfig, server: bool) -> Result<QsEndpoint, String> {
         pcfg.initial_max_stream_data = cfg.initial_max_stream_data;
     }
     pcfg.keep_alive_interval = Duration::from_millis(u64::from(cfg.keep_alive_ms));
+    pcfg.max_paths = cfg.max_paths.max(1);
+    pcfg.path_keep_alive = Duration::from_millis(u64::from(cfg.path_keep_alive_ms));
     pcfg.congestion_control = match cfg.congestion_control {
         1 => quicst_proto::CongestionControl::Cubic,
         2 => quicst_proto::CongestionControl::Bbr,
@@ -498,6 +526,8 @@ fn build(cfg: &QsConfig, server: bool) -> Result<QsEndpoint, String> {
         driver: None,
         send_many: cfg.send_many != 0,
         recv_many: cfg.recv_many != 0,
+        path_sockets: HashMap::new(),
+        unused_sockets: Vec::new(),
         start: Wall::now(),
         events: VecDeque::new(),
         closed: HashMap::new(),
@@ -556,6 +586,13 @@ impl QsEndpoint {
         let mut touched = Vec::new();
         while let Some((h, ev)) = self.ep.poll_event() {
             let conn = h.to_u64() + 1;
+            if let Some(e) = self.path_event(conn, &ev) {
+                self.events.push_back(e);
+                continue;
+            }
+            if matches!(ev, Event::Closed(_)) {
+                self.release_sockets(conn);
+            }
             if self.enable_wt || self.wt.contains_key(&conn) {
                 let now = self.now();
                 if let Some(c) = self.ep.connection(h) {
@@ -706,48 +743,69 @@ impl Default for QsConfig {
     /// What [`qs_config_default`] fills in.
     fn default() -> Self {
         let mut cfg = std::mem::MaybeUninit::<Self>::uninit();
-        // SAFETY: `qs_config_default` writes the whole struct through a non-null pointer.
+        // SAFETY: `qs_config_init` writes the whole struct through a non-null pointer.
         unsafe {
-            qs_config_default(cfg.as_mut_ptr());
+            qs_config_init(cfg.as_mut_ptr(), size_of::<Self>());
             cfg.assume_init()
         }
     }
 }
 
-/// Fill `cfg` with defaults (and its `struct_size`).
+/// Fill `cfg` with defaults for a caller built with a header of version 0.5.1 or before, whose
+/// struct ends with `enable_webtransport`. Newer headers define the name as a macro for
+/// [`qs_config_init`], and Rust callers use `QsConfig::default()`.
+///
+/// # Safety
+/// `cfg` must be null or have room for the struct of version 0.5.1.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn qs_config_default(cfg: *mut QsConfig) {
+    unsafe { qs_config_init(cfg, CONFIG_0_5_1) }
+}
+
+/// Fill the first `size` bytes of `cfg`, the size of the struct the caller knows, with defaults
+/// and set its `struct_size`.
+///
+/// # Safety
+/// `cfg` must be null or valid for writing `size` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qs_config_init(cfg: *mut QsConfig, size: usize) {
     if cfg.is_null() {
         return;
     }
     let d = Config::default();
+    let full = QsConfig {
+        struct_size: size.min(size_of::<QsConfig>()),
+        alpn: std::ptr::null(),
+        cert_path: std::ptr::null(),
+        key_path: std::ptr::null(),
+        ca_path: std::ptr::null(),
+        insecure_skip_verify: 0,
+        retry: 0,
+        idle_timeout_ms: d.max_idle_timeout.as_millis() as u32,
+        max_streams_bidi: d.initial_max_streams_bidi,
+        max_streams_uni: d.initial_max_streams_uni,
+        initial_max_data: d.initial_max_data,
+        initial_max_stream_data: d.initial_max_stream_data,
+        max_datagram_size: d.max_datagram_frame_size.unwrap_or(0) as u32,
+        keep_alive_ms: 0,
+        congestion_control: 0,
+        ticket_key: std::ptr::null(),
+        ticket_key_len: 0,
+        enable_0rtt: 0,
+        preferred_addr: std::ptr::null(),
+        use_preferred_addr: 1,
+        report_drained: 0,
+        send_many: 0,
+        recv_many: 0,
+        enable_webtransport: 0,
+        reserved: 0,
+        max_paths: d.max_paths,
+        path_keep_alive_ms: d.path_keep_alive.as_millis() as u32,
+    };
+    let n = size.min(size_of::<QsConfig>());
+    // SAFETY: the caller has room for `size` bytes, and `full` is at least `n` long.
     unsafe {
-        *cfg = QsConfig {
-            struct_size: std::mem::size_of::<QsConfig>(),
-            alpn: std::ptr::null(),
-            cert_path: std::ptr::null(),
-            key_path: std::ptr::null(),
-            ca_path: std::ptr::null(),
-            insecure_skip_verify: 0,
-            retry: 0,
-            idle_timeout_ms: d.max_idle_timeout.as_millis() as u32,
-            max_streams_bidi: d.initial_max_streams_bidi,
-            max_streams_uni: d.initial_max_streams_uni,
-            initial_max_data: d.initial_max_data,
-            initial_max_stream_data: d.initial_max_stream_data,
-            max_datagram_size: d.max_datagram_frame_size.unwrap_or(0) as u32,
-            keep_alive_ms: 0,
-            congestion_control: 0,
-            ticket_key: std::ptr::null(),
-            ticket_key_len: 0,
-            enable_0rtt: 0,
-            preferred_addr: std::ptr::null(),
-            use_preferred_addr: 1,
-            report_drained: 0,
-            send_many: 0,
-            recv_many: 0,
-            enable_webtransport: 0,
-        };
+        std::ptr::copy_nonoverlapping((&raw const full).cast::<u8>(), cfg.cast::<u8>(), n);
     }
 }
 
@@ -790,6 +848,9 @@ pub unsafe extern "C" fn qs_endpoint_new(
             send_many: 0,
             recv_many: 0,
             enable_webtransport: 0,
+            reserved: 0,
+            max_paths: 0,
+            path_keep_alive_ms: Config::default().path_keep_alive.as_millis() as u32,
         };
         let theirs = unsafe { (*cfg).struct_size };
         let n = theirs.min(std::mem::size_of::<QsConfig>());
@@ -841,27 +902,35 @@ pub unsafe extern "C" fn qs_bind(e: *mut QsEndpoint, addr: *const c_char) -> c_i
         let Some(e) = (unsafe { ep(e) }) else {
             return QS_ERR_ARG;
         };
-        let Some(a) = unsafe { cstr(addr) }.and_then(|s| s.parse::<SocketAddr>().ok()) else {
-            e.last_error = "bad address".into();
+        e.bind(unsafe { cstr(addr) }, None)
+    })
+}
+
+impl QsEndpoint {
+    fn bind(&mut self, addr: Option<&str>, interface: Option<&str>) -> c_int {
+        let Some(a) = addr.and_then(|s| s.parse::<SocketAddr>().ok()) else {
+            self.last_error = "bad address".into();
             return QS_ERR_ARG;
         };
-        match Driver::bind(a) {
+        match Driver::bind_on(a, interface) {
             Ok(mut d) => {
-                if e.send_many {
+                if self.send_many {
                     d.set_send_many(true);
                 }
-                if e.recv_many {
+                if self.recv_many {
                     d.set_recv_many(true);
                 }
-                e.driver = Some(d);
+                self.driver = Some(d);
+                self.path_sockets.clear();
+                self.unused_sockets.clear();
                 QS_OK
             }
             Err(x) => {
-                e.last_error = x.to_string();
+                self.last_error = x.to_string();
                 QS_ERR_IO
             }
         }
-    })
+    }
 }
 
 /// Bind `n` server endpoints to one address for `n` worker threads (`SO_REUSEPORT`, Linux only):
@@ -1011,6 +1080,7 @@ pub unsafe extern "C" fn qs_poll(e: *mut QsEndpoint, timeout_ms: c_int) -> c_int
         }));
         e.driver = Some(d);
         e.collect();
+        e.close_unused_sockets();
         match res {
             Ok(Ok(_)) => QS_OK,
             Ok(Err(x)) => {
@@ -1443,7 +1513,10 @@ pub unsafe extern "C" fn qs_stream_open(
     })
 }
 
+mod paths;
 mod wt;
+
+pub use paths::*;
 pub use wt::{qs_wt_accept, qs_wt_draft, qs_wt_get, qs_wt_reject};
 
 /// Queue bytes. Returns how many were accepted (possibly fewer than `len`, or 0 when the

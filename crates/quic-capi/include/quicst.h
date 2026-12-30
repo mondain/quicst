@@ -56,7 +56,10 @@ enum qs_event_kind {
     QS_EV_STREAM_COMMITTED = 9, /* the peer acknowledged every byte sent on `stream`, FIN included */
     QS_EV_STREAM_CLOSED = 10,  /* `stream` is finished in both directions; its id is forgotten */
     QS_EV_STREAM_DRAINED = 11, /* the send queue of `stream` emptied: everything written and its FIN are in packets, none waits for retransmission (not an acknowledgment; can fire again after a write or a loss) */
-    QS_EV_WT_REQUEST = 12      /* server: a WebTransport session request awaits qs_wt_accept or qs_wt_reject */
+    QS_EV_WT_REQUEST = 12,     /* server: a WebTransport session request awaits qs_wt_accept or qs_wt_reject */
+    QS_EV_PATH_USABLE = 13,    /* network path `stream` was validated and can carry data */
+    QS_EV_PATH_FAILED = 14,    /* network path `stream` does not deliver; it is used again once it does */
+    QS_EV_PATH_CLOSED = 15     /* network path `stream` is gone: either side abandoned it with `code`, or it was never validated */
 };
 
 #define QS_FLAG_APP 1    /* closed event: `code` is an application error code */
@@ -90,6 +93,10 @@ typedef struct qs_config {
     int send_many;                 /* 1 = send the datagram bursts of each qs_poll pass to all peers with one sendmmsg (default 0) */
     int recv_many;                 /* 1 = receive up to 8 reads per syscall with recvmmsg (default 0; uses 512 KiB of buffer) */
     int enable_webtransport;       /* server: connections that negotiate "h3" are WebTransport (default 0); needs "h3" in alpn */
+    uint32_t reserved;             /* leave as it is */
+    uint32_t max_paths;            /* network paths a connection may use at once, if the peer offers multipath too (RFC 10069);
+                                      1 = off (default), at most 8. See qs_path_open. */
+    uint32_t path_keep_alive_ms;   /* client: ping a path that stands by after this much silence (default 15000); 0 = never */
 } qs_config;
 
 #define QS_CC_NEWRENO 0
@@ -127,7 +134,11 @@ const char *qs_version(void);
  * post-quantum key exchange X25519MLKEM768 is offered (cargo feature `post-quantum`). */
 const char *qs_tls_provider(void);
 
-void qs_config_default(qs_config *cfg);
+/* Fills the struct with defaults. Call it as qs_config_default(&cfg): the macro passes the size of
+ * the struct this header knows, so that the library writes no more than that. The function of the
+ * same name is for programs built with the header of 0.5.1 or before. */
+void qs_config_init(qs_config *cfg, size_t size);
+#define qs_config_default(cfg) qs_config_init((cfg), sizeof *(cfg))
 qs_endpoint *qs_endpoint_new(const qs_config *cfg, int is_server, char *err, size_t err_cap);
 void qs_endpoint_free(qs_endpoint *ep);
 int qs_last_error(qs_endpoint *ep, char *buf, size_t cap);
@@ -159,6 +170,58 @@ int qs_conn_alpn(qs_endpoint *ep, uint64_t conn, char *buf, size_t cap);
 int qs_conn_get_stats(qs_endpoint *ep, uint64_t conn, qs_conn_stats *out);
 /* The peer's address as "ip:port". */
 int qs_conn_peer_addr(qs_endpoint *ep, uint64_t conn, char *buf, size_t cap);
+
+/* Several network paths (RFC 10069), with qs_config.max_paths above 1 on both sides. One path carries
+ * the data and the others stand by; when it stops delivering, the data moves within about a probe
+ * timeout. A connection starts on path 0. The path calls take a path id, as path events have in
+ * `stream`, and return QS_ERR_NOT_FOUND for one that is not open. */
+#define QS_PATH_STATE_VALIDATING 0
+#define QS_PATH_STATE_USABLE 1
+#define QS_PATH_STATE_SUSPECT 2 /* nothing acknowledged for a while; traffic has moved if it could */
+#define QS_PATH_STATE_FAILED 3  /* does not deliver; tried again now and then */
+#define QS_PATH_STATE_CLOSING 4
+typedef struct qs_path_info {
+    size_t struct_size;            /* as in qs_conn_stats: 0 = everything */
+    uint64_t id;
+    uint32_t state;                /* QS_PATH_STATE_* */
+    int selected;                  /* 1 = carries the data */
+    int backup;                    /* 1 = we marked it as a backup */
+    int peer_backup;               /* 1 = the peer asks us to treat it as one */
+    uint64_t rtt_us;
+    uint64_t congestion_window;
+    uint64_t bytes_in_flight;
+    uint64_t max_datagram_size;
+    uint64_t packets_sent;
+    uint64_t packets_lost;
+    char local[64];                /* our address; empty if unknown */
+    char remote[64];
+} qs_path_info;
+/* qs_bind through one network interface only ("wlan0"; Linux; NULL = any). A client that opens more
+ * paths must bind its first socket to an interface or a specific address: from a wildcard address the
+ * system may send path 0 through the interface of the second path. */
+int qs_bind_interface(qs_endpoint *ep, const char *addr, const char *interface_name);
+/* Client: open a path from local ("ip:0", or a wildcard with an interface) to remote (NULL = the
+ * peer's address in use). With qs_bind a socket is made for it, and closed with the path; local NULL
+ * uses the first one. Without, local is what qs_output_to names. A backup path is used only while no
+ * other works. Returns the path id; QS_EV_PATH_USABLE follows. QS_ERR_STATE: multipath is not in
+ * force (wait for QS_EV_CONNECTED) or the server forbids it; QS_ERR_AGAIN: no path or connection id
+ * free yet; QS_ERR_IO: the socket (see qs_last_error). */
+int64_t qs_path_open(qs_endpoint *ep, uint64_t conn, const char *local, const char *interface_name,
+                     const char *remote, int backup);
+/* Close a path for good. QS_ERR_STATE if no other would remain: close the connection instead. */
+int qs_path_abandon(qs_endpoint *ep, uint64_t conn, uint64_t path);
+int qs_path_set_backup(qs_endpoint *ep, uint64_t conn, uint64_t path, int backup);
+/* The path does not deliver, as you know from the system: move now. It is used again once it answers. */
+int qs_path_down(qs_endpoint *ep, uint64_t conn, uint64_t path);
+int qs_path_count(qs_endpoint *ep, uint64_t conn);
+/* Path number index, 0 to qs_path_count - 1, in no particular order. */
+int qs_path_get_info(qs_endpoint *ep, uint64_t conn, int index, qs_path_info *out);
+/* qs_input and qs_output with our own address: the one a datagram arrived at (NULL = unknown), and the
+ * one to send from (empty text = any). Both text buffers need 64 bytes, else QS_ERR_TOO_SMALL. */
+int qs_input_from(qs_endpoint *ep, const char *local, const char *from, uint8_t *data, size_t len);
+int qs_output_to(qs_endpoint *ep, uint8_t *buf, size_t cap, char *local, size_t local_cap,
+                 char *to, size_t to_cap);
+
 /* Bind n server endpoints to one address for n worker threads (SO_REUSEPORT, Linux only): eps[i]
  * becomes worker i. Steered by connection ID, so every packet of a connection, even after the client
  * changes address, reaches the endpoint that owns it. Create the endpoints with the same config, bind
