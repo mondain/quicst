@@ -1031,7 +1031,12 @@ impl Connection {
     /// old receive keys for packets still in flight.
     fn open_other_phase(&mut self, pn: u64, pkt: &mut [u8], header_len: usize) -> Option<usize> {
         if pn < self.ku.cur_first_pn {
-            return self.ku.prev_recv.as_ref()?.open(pn, pkt, header_len).ok();
+            return self
+                .ku
+                .prev_recv
+                .as_ref()?
+                .open(0, pn, pkt, header_len)
+                .ok();
         }
         if !self.handshake_done || pkt.len() < header_len + crate::crypto::TAG_LEN {
             return None;
@@ -1040,7 +1045,7 @@ impl Connection {
             // The peer is answering our update: only the receive side changes.
             let n = {
                 let (header, rest) = pkt.split_at_mut(header_len);
-                k.decrypt_in_place(pn, header, rest).map(|p| p.len())
+                crate::crypto::open_tls(k.as_ref(), 0, pn, header, rest)
             };
             match n {
                 Ok(n) => (k, (None, n)),
@@ -1057,7 +1062,7 @@ impl Connection {
             let n = {
                 let next = self.ku.pending.as_ref()?;
                 let (header, rest) = pkt.split_at_mut(header_len);
-                next.remote.decrypt_in_place(pn, header, rest).ok()?.len()
+                crate::crypto::open_tls(next.remote.as_ref(), 0, pn, header, rest).ok()?
             };
             let next = self.ku.pending.take()?;
             (next.remote, (Some(next.local), n))
@@ -1167,7 +1172,7 @@ impl Connection {
         let opened = if i == 2 && !early && (pkt[0] & 0x04 != 0) != self.ku.recv_phase {
             self.open_other_phase(pn, pkt, header_len)
         } else {
-            keys.open(pn, pkt, header_len).ok()
+            keys.open(0, pn, pkt, header_len).ok()
         };
         let Some(plain_len) = opened else {
             self.stats.dropped_packets += 1;
@@ -3022,7 +3027,7 @@ impl Connection {
         };
         let keys = self.zero_rtt.send.as_ref()?;
         let total = keys
-            .seal(pn, &mut buf[..limit], header_len, payload_len)
+            .seal(0, pn, &mut buf[..limit], header_len, payload_len)
             .ok()?;
         keys.protect_header(&mut buf[..total], pn_offset).ok()?;
         self.path0.pn.next_pn += 1;
@@ -3457,7 +3462,7 @@ impl Connection {
             (header_len, payload_len, layout.pn_offset, eliciting, padded)
         };
         let keys = self.spaces[i].send.as_ref()?;
-        let total = keys.seal(pn, buf, header_len, payload_len).ok()?;
+        let total = keys.seal(0, pn, buf, header_len, payload_len).ok()?;
         keys.protect_header(&mut buf[..total], pn_offset).ok()?;
         self.pn_mut(i).next_pn += 1;
         if i == 2 {
