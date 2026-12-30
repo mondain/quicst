@@ -88,5 +88,45 @@ PORT=$((PORT+1)); start "$WORK/mqku.log" "$MQ" -port:$PORT -bind:127.0.0.1:$PORT
 check "own client -> msquic server     [we update keys every 500 packets]" "$BIN" client --engine own --target "127.0.0.1:$PORT" --streams 1 --up 20m --down 20m --count 1
 stop
 unset QUIC_PERF_KU_INTERVAL
+
+# Several network paths (RFC 10069; picoquic implements draft 20, with the same code points). Our
+# client opens a second path and gives up on one of them in the middle; then picoquic's does.
+MP="--max-paths 2 --local 127.0.0.1 --path 127.0.0.2,backup"
+says() { # name, pattern...: the last case printed all of these
+  local name=$1 p; shift
+  for p in "$@"; do grep -qE "$p" "$WORK/out" || { echo "FAIL  $name: no \"$p\""; FAILS=$((FAILS+1)); return; }; done
+}
+PORT=$((PORT+1)); start "$WORK/pqm.log" "$PQ" -c "$PQCERT/cert.pem" -k "$PQCERT/key.pem" -p $PORT -a perf -D -M
+load="--streams 2 --up 1000 --down 5m --duration 2"
+n="own client -> picoquic server   [2 paths]"
+check "$n" "$BIN" client --engine own --target "127.0.0.1:$PORT" $MP $load
+says "$n" "path 1 usable" "^path 0: Usable selected" "^path 1: Usable packets_sent=[1-9]"
+n="own client -> picoquic server   [2 paths, path 0 down after 1 s]"
+check "$n" "$BIN" client --engine own --target "127.0.0.1:$PORT" $MP $load --at 1000:down:0
+says "$n" "path 0 failed" "^path 1: Usable"
+for i in 0 1; do
+  n="own client -> picoquic server   [2 paths, path $i abandoned after 1 s]"
+  check "$n" "$BIN" client --engine own --target "127.0.0.1:$PORT" $MP $load --at 1000:abandon:$i
+  says "$n" "path $i closed" "^path $((1-i)): Usable selected"
+done; stop
+PORT=$((PORT+1)); start "$WORK/ownm.log" "$BIN" server --engine own --bind 0.0.0.0:$PORT --max-paths 2
+n="picoquic client -> own server   [2 paths]"
+check "$n" "$PQ" -a perf -D -M -A 127.0.0.2/0 127.0.0.1 $PORT "1000:50000000"
+says "$n" "Enable multipath: Success" "^Path\[1\], packets sent: [1-9]" "^Download_bytes: 50000000"
+stop
+for i in 0 1; do
+  PORT=$((PORT+1)); start "$WORK/ownm$i.log" "$BIN" server --engine own --bind 0.0.0.0:$PORT --max-paths 2 --at 200:abandon:$i
+  n="picoquic client -> own server   [2 paths, we abandon path $i after 200 ms]"
+  check "$n" "$PQ" -a perf -D -M -A 127.0.0.2/0 127.0.0.1 $PORT "1000:400000000"
+  says "$n" "^Download_bytes: 400000000"
+  grep -q "path $i closed" "$WORK/ownm$i.log" || { echo "FAIL  $n: not abandoned"; FAILS=$((FAILS+1)); }
+  stop
+done
+# kuic 0.1.2 knows the frames but does not offer multipath: the connection goes on with one path.
+PORT=$((PORT+1)); start "$WORK/kuicm.log" "$BIN" server --engine kuic --bind 127.0.0.1:$PORT
+n="own client -> kuic server       [2 paths allowed, one used, key updates]"
+QUIC_PERF_KU_INTERVAL=500 check "$n" "$BIN" client --engine own --target "127.0.0.1:$PORT" --max-paths 2 --streams 1 --up 20m --down 20m --count 1
+says "$n" "^path 0: Usable selected"
+stop
 echo; echo "failures: $FAILS"
 exit $FAILS

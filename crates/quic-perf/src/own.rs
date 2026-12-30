@@ -3,6 +3,7 @@
 //! Same wire behaviour as the kuic-based [`crate::Server`] and [`crate::Client`], so results
 //! from the two backends are comparable and both can be pointed at picoquic and msquic.
 
+use crate::paths::{Action, PathOptions, Paths};
 use crate::{CHUNK, ClientConfig, Report, ZEROS};
 use quicst_harness::certs::Identity;
 use quicst_proto::default_provider;
@@ -102,7 +103,14 @@ pub struct ServerStats {
 
 /// Serve the perf protocol on `bind` forever, on `workers` threads sharing the port
 /// (`SO_REUSEPORT`, steered by connection ID) when `workers` is above 1.
-pub fn run_server(bind: SocketAddr, verbose: bool, workers: usize) -> Result<(), String> {
+/// `max_paths` network paths are allowed on a connection, and `actions` are done on each.
+pub fn run_server(
+    bind: SocketAddr,
+    verbose: bool,
+    workers: usize,
+    max_paths: u32,
+    actions: &[Action],
+) -> Result<(), String> {
     let id = Identity::self_signed(&["localhost"]).map_err(|e| e.to_string())?;
     let mut tls = rustls::ServerConfig::builder_with_provider(default_provider())
         .with_protocol_versions(&[&rustls::version::TLS13])
@@ -114,14 +122,21 @@ pub fn run_server(bind: SocketAddr, verbose: bool, workers: usize) -> Result<(),
     let tls = Arc::new(tls);
     if workers <= 1 {
         let drv = Driver::bind(bind).map_err(|e| e.to_string())?;
-        return serve_loop(drv, tls, verbose, None);
+        return serve_loop(drv, tls, verbose, None, max_paths, actions);
     }
     let drivers = Driver::bind_group(bind, workers).map_err(|e| e.to_string())?;
     let mut handles = vec![];
     for (i, drv) in drivers.into_iter().enumerate() {
-        let tls = tls.clone();
+        let (tls, actions) = (tls.clone(), actions.to_vec());
         handles.push(std::thread::spawn(move || {
-            serve_loop(drv, tls, verbose && i == 0, Some(i as u8))
+            serve_loop(
+                drv,
+                tls,
+                verbose && i == 0,
+                Some(i as u8),
+                max_paths,
+                &actions,
+            )
         }));
     }
     for h in handles {
@@ -135,6 +150,8 @@ fn serve_loop(
     tls: Arc<rustls::ServerConfig>,
     verbose: bool,
     shard: Option<u8>,
+    max_paths: u32,
+    actions: &[Action],
 ) -> Result<(), String> {
     let cfg = {
         let mut c = Config::default();
@@ -145,6 +162,7 @@ fn serve_loop(
         c.key_update_interval = key_update_interval();
         c.congestion_control = congestion_control();
         c.cid_shard = shard;
+        c.max_paths = max_paths;
         c
     };
     let mut ep = Endpoint::new(cfg, Some(tls));
@@ -156,21 +174,28 @@ fn serve_loop(
     );
     #[cfg(feature = "heap-stats")]
     let mut last_heap = Wall::now();
-    let mut conns: HashMap<Handle, BTreeMap<u64, Request>> = HashMap::new();
+    let mut conns: HashMap<Handle, (BTreeMap<u64, Request>, Option<Paths>)> = HashMap::new();
     let mut stats = ServerStats::default();
     loop {
         let mut busy = drv.pump(&mut ep).map_err(|e| e.to_string())?;
         while let Some(h) = ep.accept() {
-            conns.insert(h, BTreeMap::new());
+            conns.insert(h, Default::default());
             if verbose {
                 eprintln!("connection {h:?} accepted");
             }
         }
+        let now = drv.now();
         for h in ep.handles() {
             let Some(c) = ep.connection(h) else { continue };
-            let reqs = conns.entry(h).or_default();
+            let (reqs, paths) = conns.entry(h).or_default();
+            if paths.is_none() && !actions.is_empty() {
+                *paths = Some(Paths::accepted(actions));
+            }
             let before = stats.completed;
-            busy |= serve(c, reqs, &mut stats);
+            busy |= serve(c, reqs, &mut stats, paths);
+            if let Some(p) = paths {
+                p.step(c, now)?;
+            }
             if verbose && stats.completed != before {
                 let st = c.stats();
                 eprintln!(
@@ -235,10 +260,14 @@ fn serve(
     c: &mut quicst_proto::Connection,
     reqs: &mut BTreeMap<u64, Request>,
     stats: &mut ServerStats,
+    paths: &mut Option<Paths>,
 ) -> bool {
     let mut progress = false;
     while let Some(e) = c.poll_event() {
         progress = true;
+        if let Some(p) = paths {
+            p.on_event(&e);
+        }
         if let Event::StreamOpened(id) = e {
             reqs.insert(
                 id,
@@ -340,7 +369,7 @@ struct Flight {
 }
 
 /// Run the client workload on our engine.
-pub fn run_client(cfg: ClientConfig) -> Result<Report, String> {
+pub fn run_client(cfg: ClientConfig, opts: &PathOptions) -> Result<Report, String> {
     let provider = default_provider();
     let mut tls = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(&[&rustls::version::TLS13])
@@ -355,6 +384,7 @@ pub fn run_client(cfg: ClientConfig) -> Result<Report, String> {
         c.key_update_interval = key_update_interval();
         c.congestion_control = congestion_control();
         c.max_datagram_frame_size = None;
+        c.max_paths = opts.max_paths.max(1);
         c
     };
     let mut ep = Endpoint::new(ccfg, None);
@@ -365,7 +395,12 @@ pub fn run_client(cfg: ClientConfig) -> Result<Report, String> {
     }
     .parse()
     .unwrap();
-    let mut drv = Driver::bind(any).map_err(|e| e.to_string())?;
+    let mut drv = match &opts.local {
+        Some(l) => Driver::bind_on(SocketAddr::new(l.addr, 0), l.interface.as_deref()),
+        None => Driver::bind(any),
+    }
+    .map_err(|e| e.to_string())?;
+    let mut paths = Paths::new(opts, &mut drv)?;
     let start = Wall::now();
     let name = ServerName::try_from(cfg.server_name.clone()).map_err(|e| e.to_string())?;
     let h = ep
@@ -378,15 +413,18 @@ pub fn run_client(cfg: ClientConfig) -> Result<Report, String> {
     let mut began: Option<Wall> = None;
     let hard_stop = Wall::now() + Duration::from_secs(600);
     let mut buf = vec![0u8; 64 * 1024];
+    let mut heard = Wall::now();
     let mut closed_ids: BTreeSet<u64> = BTreeSet::new();
     loop {
         if Wall::now() > hard_stop {
             return Err("gave up after 600s".into());
         }
         let mut busy = drv.pump(&mut ep).map_err(|e| e.to_string())?;
+        let now = drv.now();
         let Some(c) = ep.connection(h) else { break };
         while let Some(e) = c.poll_event() {
             busy = true;
+            paths.on_event(&e);
             match e {
                 Event::Connected => {
                     connected = true;
@@ -407,9 +445,12 @@ pub fn run_client(cfg: ClientConfig) -> Result<Report, String> {
         }
         if connected {
             let began_at = began.unwrap();
+            paths.step(c, now)?;
             // Launch new requests.
             loop {
+                let due = |i: Duration| began_at.elapsed() >= i.mul_f64(launched as f64);
                 let more = flights.len() < cfg.streams
+                    && opts.interval.is_none_or(due)
                     && cfg.count.is_none_or(|n| launched < n)
                     && cfg.duration.is_none_or(|d| began_at.elapsed() < d);
                 if !more {
@@ -431,6 +472,8 @@ pub fn run_client(cfg: ClientConfig) -> Result<Report, String> {
                 busy = true;
             }
             let mut finished = vec![];
+            let awaited = !flights.is_empty();
+            let before = (report.bytes_down, report.completed);
             for f in flights.iter_mut() {
                 // Send: header, then post data, then FIN.
                 while f.header_sent < 8 {
@@ -486,6 +529,12 @@ pub fn run_client(cfg: ClientConfig) -> Result<Report, String> {
                     }
                 }
             }
+            // The time from one response byte to the next, or to the last look while none came.
+            if !awaited || before != (report.bytes_down, report.completed) {
+                heard = Wall::now();
+            } else {
+                report.longest_gap = report.longest_gap.max(heard.elapsed());
+            }
             for id in finished {
                 flights.retain(|f| f.id != id);
                 closed_ids.insert(id);
@@ -494,6 +543,7 @@ pub fn run_client(cfg: ClientConfig) -> Result<Report, String> {
                 || cfg.duration.is_some_and(|d| began_at.elapsed() >= d);
             if out_of_work && flights.is_empty() {
                 report.elapsed = began_at.elapsed();
+                paths.finish(c)?;
                 let now = drv.now();
                 c.close(now, 0, "done");
                 // Give the CONNECTION_CLOSE a chance to leave.
