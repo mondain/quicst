@@ -197,6 +197,59 @@ impl Socket {
 
     /// Bind with `SO_REUSEPORT` set first, so several sockets can share one address.
     pub fn bind_reuseport(addr: SocketAddr) -> io::Result<Self> {
+        Self::bind_after(addr, |fd| {
+            set_int(fd, libc::SOL_SOCKET, libc::SO_REUSEPORT, 1)
+        })
+    }
+
+    /// Bind after tying the socket to a network interface.
+    pub fn bind_interface(addr: SocketAddr, interface: &str) -> io::Result<Self> {
+        Self::bind_after(addr, |fd| {
+            // SAFETY: the name's bytes live for the call and the length is theirs; the kernel
+            // does not need a terminating zero.
+            let r = unsafe {
+                libc::setsockopt(
+                    fd,
+                    libc::SOL_SOCKET,
+                    libc::SO_BINDTODEVICE,
+                    interface.as_ptr().cast::<c_void>(),
+                    interface.len() as socklen_t,
+                )
+            };
+            if r < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        })
+    }
+
+    /// The interface the socket is tied to, or nothing.
+    #[cfg(test)]
+    pub fn interface(&self) -> io::Result<String> {
+        let mut name = [0u8; libc::IFNAMSIZ];
+        let mut len = name.len() as socklen_t;
+        // SAFETY: `name` and `len` live for the call; `len` is the buffer's size.
+        let r = unsafe {
+            libc::getsockopt(
+                self.sock.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_BINDTODEVICE,
+                name.as_mut_ptr().cast::<c_void>(),
+                &raw mut len,
+            )
+        };
+        if r < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let text = name.split(|&b| b == 0).next().unwrap_or(&[]);
+        Ok(String::from_utf8_lossy(text).into_owned())
+    }
+
+    /// Create a socket, let `prepare` set options on it, then bind it.
+    fn bind_after(
+        addr: SocketAddr,
+        prepare: impl FnOnce(c_int) -> io::Result<()>,
+    ) -> io::Result<Self> {
         let family = if addr.is_ipv4() {
             libc::AF_INET
         } else {
@@ -210,7 +263,7 @@ impl Socket {
         // SAFETY: `fd` is a fresh descriptor nobody else owns; from here it closes on drop,
         // including on the error paths below.
         let owned: std::os::fd::OwnedFd = unsafe { std::os::fd::FromRawFd::from_raw_fd(fd) };
-        set_int(fd, libc::SOL_SOCKET, libc::SO_REUSEPORT, 1)?;
+        prepare(fd)?;
         let (ss, len) = to_sockaddr(addr);
         // SAFETY: `ss` holds a sockaddr of `len` bytes for the call.
         if unsafe { libc::bind(fd, (&raw const ss).cast::<libc::sockaddr>(), len) } < 0 {
@@ -606,30 +659,62 @@ impl Socket {
                 revents: 0,
             },
         ];
-        let ts = timeout.map(|d| libc::timespec {
-            tv_sec: d.as_secs().min(i64::MAX as u64) as libc::time_t,
-            tv_nsec: libc::c_long::from(d.subsec_nanos() as i32),
-        });
-        // SAFETY: `p` and `ts` live for the call; one pollfd; a null timeout blocks.
-        let r = unsafe {
-            libc::ppoll(
-                p.as_mut_ptr(),
-                2,
-                ts.as_ref().map_or(std::ptr::null(), |t| &raw const *t),
-                std::ptr::null(),
-            )
-        };
-        if r < 0 {
-            let e = io::Error::last_os_error();
-            return if e.kind() == io::ErrorKind::Interrupted {
-                Ok(false)
-            } else {
-                Err(e)
-            };
-        }
+        let r = poll(&mut p, timeout)?;
         if p[1].revents != 0 {
             self.wake.clear();
         }
-        Ok(r > 0)
+        Ok(r)
     }
+
+    /// [`Self::wait`] on several sockets at once; `writable[i]` belongs to `socks[i]`.
+    pub fn wait_any(
+        socks: &[&Self],
+        writable: &[bool],
+        timeout: Option<Duration>,
+    ) -> io::Result<bool> {
+        let entry = |fd, events| libc::pollfd {
+            fd,
+            events,
+            revents: 0,
+        };
+        let mut p = Vec::with_capacity(2 * socks.len());
+        for (s, w) in socks.iter().zip(writable) {
+            let events = libc::POLLIN | if *w { libc::POLLOUT } else { 0 };
+            p.push(entry(s.sock.as_raw_fd(), events));
+            p.push(entry(s.wake.fd.as_raw_fd(), libc::POLLIN));
+        }
+        let r = poll(&mut p, timeout)?;
+        for (s, e) in socks.iter().zip(p.chunks(2)) {
+            if e[1].revents != 0 {
+                s.wake.clear();
+            }
+        }
+        Ok(r)
+    }
+}
+
+/// Whether one of the descriptors became ready before `timeout` passed.
+fn poll(p: &mut [libc::pollfd], timeout: Option<Duration>) -> io::Result<bool> {
+    let ts = timeout.map(|d| libc::timespec {
+        tv_sec: d.as_secs().min(i64::MAX as u64) as libc::time_t,
+        tv_nsec: libc::c_long::from(d.subsec_nanos() as i32),
+    });
+    // SAFETY: `p` and `ts` live for the call and the count is the slice's; a null timeout blocks.
+    let r = unsafe {
+        libc::ppoll(
+            p.as_mut_ptr(),
+            p.len() as libc::nfds_t,
+            ts.as_ref().map_or(std::ptr::null(), |t| &raw const *t),
+            std::ptr::null(),
+        )
+    };
+    if r < 0 {
+        let e = io::Error::last_os_error();
+        return if e.kind() == io::ErrorKind::Interrupted {
+            Ok(false)
+        } else {
+            Err(e)
+        };
+    }
+    Ok(r > 0)
 }

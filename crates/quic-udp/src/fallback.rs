@@ -29,6 +29,19 @@ impl Socket {
             "SO_REUSEPORT groups are Linux only",
         ))
     }
+    pub fn bind_interface(_addr: SocketAddr, _interface: &str) -> io::Result<Self> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "binding to an interface is Linux only",
+        ))
+    }
+    pub fn wait_any(
+        socks: &[&Self],
+        writable: &[bool],
+        timeout: Option<Duration>,
+    ) -> io::Result<bool> {
+        socks[0].wait(timeout, writable.contains(&true))
+    }
     pub fn attach_cid_steering(&self) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,

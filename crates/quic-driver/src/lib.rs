@@ -8,10 +8,16 @@
 //! run faster with big batches. The cap starts at the maximum, halves when packets are declared
 //! lost and creeps back up while sending is loss free (measured against a picoquic client:
 //! 3.5 Gbit/s at a fixed 64, 4.9 at 8).
+//!
+//! A client whose connections use several network paths has one socket for each: see
+//! [`Driver::add_path_socket`].
 
 #![warn(missing_docs)]
+mod paths;
+
+use paths::{Link, unspecific};
 use quicst_proto::{Endpoint, Instant};
-use quicst_udp::{MAX_BATCH_BYTES, MAX_GSO_SEGMENTS, Outgoing, UdpSocket};
+use quicst_udp::{MAX_BATCH_BYTES, MAX_GSO_SEGMENTS, UdpSocket};
 use std::io;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant as Wall};
@@ -37,15 +43,19 @@ const BLOCKED_WAIT: Duration = Duration::from_millis(1);
 /// Datagrams to send without loss before the batch cap grows by 2.
 const GROW_AFTER: u64 = 4096;
 
-/// One UDP socket, its buffers and the clock the endpoint runs on.
+/// The sockets of an endpoint, usually one, their buffers and the clock the endpoint runs on.
 pub struct Driver {
-    sock: UdpSocket,
+    /// The first socket, then those of [`Driver::add_path_socket`].
+    links: Vec<Link>,
+    /// Sockets were added: every datagram has to leave through the one of its path.
+    several: bool,
+    /// The first socket is tied to an interface or a specific address.
+    pinned: bool,
     start: Wall,
     rx: Vec<u8>,
     /// Receive with one `recvmmsg` into `RX_SLOTS` slots instead of one `recvmsg`.
     multi_rx: bool,
     rx_meta: Vec<quicst_udp::Received>,
-    tx: Vec<u8>,
     max_segs: usize,
     trace: bool,
     cap: usize,
@@ -54,30 +64,24 @@ pub struct Driver {
     sent_seen: u64,
     /// Gather the bursts of one pass (to any peers) and send them with one `sendmmsg`.
     multi: bool,
-    /// Bursts to hand to the kernel. Not empty between calls only when the socket buffer was full:
-    /// then they hold their part of `tx`, and nothing more is taken from the endpoint until they
-    /// have gone.
-    pend: Vec<Pending>,
-    /// Tests: behave as if the socket buffer were full.
-    #[cfg(test)]
-    refuse_sends: bool,
     /// Position in a `SO_REUSEPORT` group, if this driver belongs to one.
     shard: Option<usize>,
-}
-
-/// A burst waiting in the transmit buffer: `start..end` goes to `to` in `seg`-byte datagrams.
-struct Pending {
-    to: SocketAddr,
-    start: usize,
-    end: usize,
-    seg: usize,
-    ecn: u8,
 }
 
 impl Driver {
     /// Bind a UDP socket at `addr`.
     pub fn bind(addr: SocketAddr) -> io::Result<Self> {
-        Self::from_socket(UdpSocket::bind(addr)?)
+        Self::bind_on(addr, None)
+    }
+
+    /// Bind a UDP socket at `addr` and, with an `interface`, use only that one (Linux; see
+    /// [`UdpSocket::bind_on`]). A client that will open more paths needs an interface or a
+    /// specific address here: from a wildcard address, the system may send the first path through
+    /// the interface of the second.
+    pub fn bind_on(addr: SocketAddr, interface: Option<&str>) -> io::Result<Self> {
+        let mut d = Self::from_socket(UdpSocket::bind_on(addr, interface)?)?;
+        d.pinned = interface.is_some() || !unspecific(addr);
+        Ok(d)
     }
 
     /// Bind `n` drivers that share `addr` for `n` worker threads (`SO_REUSEPORT`, steered by
@@ -117,12 +121,9 @@ impl Driver {
     /// `QUIC_SENDMMSG=0|1`. Off by default.
     pub fn set_send_many(&mut self, on: bool) {
         self.multi = on;
-        let want = if on {
-            MULTI_TX_BYTES
-        } else {
-            MAX_BATCH_BYTES + DGRAM_ROOM
-        };
-        self.tx.resize(want, 0);
+        for l in &mut self.links {
+            l.tx.resize(tx_room(on), 0);
+        }
     }
 
     /// Receive up to 8 reads (each possibly a GRO burst) per syscall with `recvmmsg` instead of
@@ -142,7 +143,9 @@ impl Driver {
         let multi_rx = std::env::var("QUIC_RECVMMSG").is_ok_and(|v| v != "0");
         let multi = std::env::var("QUIC_SENDMMSG").is_ok_and(|v| v != "0");
         Ok(Self {
-            sock,
+            links: vec![Link::new(sock, tx_room(multi))?],
+            several: false,
+            pinned: false,
             start: Wall::now(),
             rx: vec![
                 0u8;
@@ -154,14 +157,6 @@ impl Driver {
             ],
             multi_rx,
             rx_meta: Vec::new(),
-            tx: vec![
-                0u8;
-                if multi {
-                    MULTI_TX_BYTES
-                } else {
-                    MAX_BATCH_BYTES + DGRAM_ROOM
-                }
-            ],
             max_segs,
             trace: std::env::var_os("QUIC_PERF_TRACE").is_some(),
             cap: MAX_GSO_SEGMENTS,
@@ -169,21 +164,18 @@ impl Driver {
             clean_datagrams: 0,
             sent_seen: 0,
             multi,
-            pend: Vec::new(),
-            #[cfg(test)]
-            refuse_sends: false,
             shard: None,
         })
     }
 
-    /// Address the socket is bound to.
+    /// Address the first socket is bound to.
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
-        self.sock.local_addr()
+        self.links[0].sock.local_addr()
     }
 
     /// A handle other threads use to cut a [`Driver::wait`] short.
     pub fn waker(&self) -> quicst_udp::Waker {
-        self.sock.waker()
+        self.links[0].sock.waker()
     }
 
     /// The driver's clock, the time base the endpoint must be used with.
@@ -203,18 +195,40 @@ impl Driver {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
-        if self.pend.is_empty() {
-            return self.sock.wait_readable(timeout);
+        if self.several {
+            return self.wait_several(timeout, max);
+        }
+        if self.links[0].pend.is_empty() {
+            return self.links[0].sock.wait_readable(timeout);
         }
         // Timers that only call for sending stay due until the socket takes more: do not spin.
         let timeout = timeout.map(|t| t.max(BLOCKED_WAIT.min(max.unwrap_or(BLOCKED_WAIT))));
-        self.sock.wait_readable_or_writable(timeout)
+        self.links[0].sock.wait_readable_or_writable(timeout)
     }
 
     /// Move datagrams between the socket and the endpoint and run due timers. Returns true if
     /// anything moved.
     pub fn pump(&mut self, ep: &mut Endpoint) -> io::Result<bool> {
         let mut moved = false;
+        for i in 0..self.links.len() {
+            moved |= self.receive(i, ep)?;
+        }
+        let now = self.now();
+        let timer = ep.poll_timeout().is_some_and(|t| t <= now);
+        if timer {
+            ep.handle_timeout(now);
+        }
+        self.adapt_batch(ep);
+        moved |= self.transmit(ep)?;
+        // A timer that asks for a send stays due while the socket buffer is full. Calling that
+        // progress would keep the caller from waiting, and it would spin until there is room.
+        Ok(moved || (timer && self.links.iter().all(|l| l.pend.is_empty())))
+    }
+
+    /// Take what has arrived on socket `i`.
+    fn receive(&mut self, i: usize, ep: &mut Endpoint) -> io::Result<bool> {
+        let mut moved = false;
+        let local = Some(self.links[i].local);
         // Bytes received since the last transmit.
         let mut unanswered = 0;
         loop {
@@ -224,13 +238,13 @@ impl Driver {
             }
             if self.multi_rx {
                 self.rx_meta.clear();
-                match self
+                match self.links[i]
                     .sock
                     .recv_many(&mut self.rx, RX_SLOT, &mut self.rx_meta)
                 {
                     Ok(_) => {
-                        for (i, r) in self.rx_meta.iter().enumerate() {
-                            let base = i * RX_SLOT;
+                        for (slot, r) in self.rx_meta.iter().enumerate() {
+                            let base = slot * RX_SLOT;
                             for d in r.datagrams() {
                                 unanswered += d.len();
                                 let range = base + d.start..base + d.end;
@@ -244,18 +258,26 @@ impl Driver {
                                     );
                                 }
                                 let now = self.now();
-                                ep.handle_datagram_ecn(now, r.from, r.ecn, &mut self.rx[range]);
+                                ep.handle_datagram_on(
+                                    now,
+                                    local,
+                                    r.from,
+                                    r.ecn,
+                                    &mut self.rx[range],
+                                );
                             }
                         }
                         moved = true;
                     }
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                     Err(e) if e.kind() == io::ErrorKind::ConnectionReset => continue,
+                    // Its path is in trouble, and sending on it will tell. The others go on.
+                    Err(_) if self.several => break,
                     Err(e) => return Err(e),
                 }
                 continue;
             }
-            match self.sock.recv(&mut self.rx) {
+            match self.links[i].sock.recv(&mut self.rx) {
                 Ok(r) => {
                     for d in r.datagrams() {
                         unanswered += d.len();
@@ -269,25 +291,18 @@ impl Driver {
                             );
                         }
                         let now = self.now();
-                        ep.handle_datagram_ecn(now, r.from, r.ecn, &mut self.rx[d]);
+                        ep.handle_datagram_on(now, local, r.from, r.ecn, &mut self.rx[d]);
                     }
                     moved = true;
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 Err(e) if e.kind() == io::ErrorKind::ConnectionReset => continue,
+                // Its path is in trouble, and sending on it will tell. The others go on.
+                Err(_) if self.several => break,
                 Err(e) => return Err(e),
             }
         }
-        let now = self.now();
-        let timer = ep.poll_timeout().is_some_and(|t| t <= now);
-        if timer {
-            ep.handle_timeout(now);
-        }
-        self.adapt_batch(ep);
-        moved |= self.transmit(ep)?;
-        // A timer that asks for a send stays due while the socket buffer is full. Calling that
-        // progress would keep the caller from waiting, and it would spin until there is room.
-        Ok(moved || (timer && self.pend.is_empty()))
+        Ok(moved)
     }
 
     fn batch_cap(&self) -> usize {
@@ -327,9 +342,12 @@ impl Driver {
     /// With `multi`, the bursts of a whole pass for any peers wait in the buffer and go out in
     /// one `sendmmsg`.
     fn transmit(&mut self, ep: &mut Endpoint) -> io::Result<bool> {
+        if self.several {
+            return self.transmit_several(ep);
+        }
         let mut moved = false;
-        if !self.pend.is_empty() {
-            if !self.flush_pending()? {
+        if !self.links[0].pend.is_empty() {
+            if !self.flush(0, ep)? {
                 return Ok(false);
             }
             moved = true;
@@ -351,15 +369,15 @@ impl Driver {
                 && (off - bstart + seg_size > MAX_BATCH_BYTES
                     || segs >= self.batch_cap()
                     || closed_batch);
-            let buffer_full = self.tx.len() - off < DGRAM_ROOM;
+            let buffer_full = self.links[0].tx.len() - off < DGRAM_ROOM;
             if burst_full || buffer_full {
-                self.queue(dest, bstart, off, seg_size, batch_ecn);
+                self.links[0].queue(dest, bstart, off, seg_size, batch_ecn);
                 bstart = off;
                 segs = 0;
                 dest = None;
                 closed_batch = false;
-                if !self.multi || self.pend.len() >= MAX_MSGS || buffer_full {
-                    if !self.flush_pending()? {
+                if !self.multi || self.links[0].pend.len() >= MAX_MSGS || buffer_full {
+                    if !self.flush(0, ep)? {
                         break;
                     }
                     off = 0;
@@ -372,10 +390,10 @@ impl Driver {
                 now = self.now();
                 since_clock = 0;
             }
-            let Some((to, n)) = ep.poll_transmit(now, &mut self.tx[off..]) else {
+            let Some((to, n)) = ep.poll_transmit(now, &mut self.links[0].tx[off..]) else {
                 // The endpoint has nothing more: send what is gathered.
-                self.queue(dest, bstart, off, seg_size, batch_ecn);
-                self.flush_pending()?;
+                self.links[0].queue(dest, bstart, off, seg_size, batch_ecn);
+                self.flush(0, ep)?;
                 break;
             };
             moved = true;
@@ -385,7 +403,7 @@ impl Driver {
                     "{:>8}us TX {} bytes to {to} first={:#04x}",
                     self.start.elapsed().as_micros(),
                     n,
-                    self.tx[off]
+                    self.links[0].tx[off]
                 );
             }
             if segs == 0 {
@@ -403,14 +421,14 @@ impl Driver {
             } else {
                 // Different destination, mark or a larger datagram: the open burst ends where this
                 // datagram starts, and this datagram opens the next burst.
-                self.queue(dest, bstart, off, seg_size, batch_ecn);
-                if !self.multi || self.pend.len() >= MAX_MSGS {
-                    if !self.flush_pending()? {
+                self.links[0].queue(dest, bstart, off, seg_size, batch_ecn);
+                if !self.multi || self.links[0].pend.len() >= MAX_MSGS {
+                    if !self.flush(0, ep)? {
                         // The datagram just taken waits behind the bursts before it.
-                        self.queue(Some(to), off, off + n, n, ecn);
+                        self.links[0].queue(Some(to), off, off + n, n, ecn);
                         break;
                     }
-                    self.tx.copy_within(off..off + n, 0);
+                    self.links[0].tx.copy_within(off..off + n, 0);
                     off = 0;
                 }
                 bstart = off;
@@ -425,72 +443,42 @@ impl Driver {
         Ok(moved)
     }
 
-    fn queue(&mut self, dest: Option<SocketAddr>, start: usize, end: usize, seg: usize, ecn: u8) {
-        if let Some(to) = dest
-            && end > start
-        {
-            self.pend.push(Pending {
-                to,
-                start,
-                end,
-                seg,
-                ecn,
-            });
-        }
-    }
-
-    /// Hand every queued burst to the kernel (one `sendmmsg` when `multi`). Returns false if the
-    /// socket buffer filled first: the bursts that did not go stay queued, in order, for the next
-    /// call. The engine has counted them as sent, so dropping them would be loss we inflict on
-    /// ourselves.
-    fn flush_pending(&mut self) -> io::Result<bool> {
-        while !self.pend.is_empty() {
-            #[cfg(test)]
-            if self.refuse_sends {
-                return Ok(false);
-            }
-            // Without GSO each burst goes one datagram at a time, and only `send_burst` tells how
-            // much of it went.
-            let res = if self.multi && self.pend.len() > 1 && self.sock.gso_enabled() {
-                let msgs: Vec<Outgoing<'_>> = self
-                    .pend
-                    .iter()
-                    .map(|p| Outgoing {
-                        to: p.to,
-                        buf: &self.tx[p.start..p.end],
-                        segment: p.seg,
-                        ecn: p.ecn,
-                    })
-                    .collect();
-                self.sock.send_many(&msgs).map(|n| {
-                    self.pend.drain(..n);
-                })
-            } else {
-                let p = &self.pend[0];
-                let res = self
-                    .sock
-                    .send_burst(p.to, &self.tx[p.start..p.end], p.seg, p.ecn);
-                res.map(|n| {
-                    self.pend[0].start += n;
-                    if self.pend[0].start >= self.pend[0].end {
-                        self.pend.remove(0);
-                    }
-                })
-            };
-            match res {
+    /// Hand every queued burst of socket `i` to the kernel (one `sendmmsg` when `multi`). Returns
+    /// false if the socket buffer filled first: the bursts that did not go stay queued, in order,
+    /// for the next call. The engine has counted them as sent, so dropping them would be loss we
+    /// inflict on ourselves.
+    fn flush(&mut self, i: usize, ep: &mut Endpoint) -> io::Result<bool> {
+        while !self.links[i].pend.is_empty() {
+            match self.links[i].send(self.multi) {
                 Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(false),
                 // An unreachable peer is packet loss as far as QUIC is concerned.
                 Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
-                    self.pend.remove(0);
+                    self.links[i].pend.remove(0);
                 }
+                // No route, an interface that is down, an address that is gone (`EINVAL`): a
+                // connection with another path goes on there.
                 Err(e) => {
-                    self.pend.clear();
-                    return Err(e);
+                    let to = self.links[i].pend[0].to;
+                    if ep.path_send_failed(self.now(), self.links[i].local, to) {
+                        self.links[i].pend.retain(|p| p.to != to);
+                    } else {
+                        self.links[i].pend.clear();
+                        return Err(e);
+                    }
                 }
             }
         }
         Ok(true)
+    }
+}
+
+/// Bytes of transmit buffer a socket needs.
+fn tx_room(multi: bool) -> usize {
+    if multi {
+        MULTI_TX_BYTES
+    } else {
+        MAX_BATCH_BYTES + DGRAM_ROOM
     }
 }
 
