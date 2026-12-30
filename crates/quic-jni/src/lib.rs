@@ -53,6 +53,10 @@ struct Settings {
     wt_origins: Vec<String>,
     /// (index, count) of the next server in a `SO_REUSEPORT` worker group; consumed by the next create.
     worker: Option<(u32, u32)>,
+    /// Network paths per connection, for servers and clients; 0 and 1 turn multipath off.
+    max_paths: u32,
+    /// Where outbound clients bind their first socket.
+    client_local: dial::Local,
 }
 
 static SETTINGS: Mutex<Settings> = Mutex::new(Settings {
@@ -72,6 +76,11 @@ static SETTINGS: Mutex<Settings> = Mutex::new(Settings {
     wt_paths: Vec::new(),
     wt_origins: Vec::new(),
     worker: None,
+    max_paths: 0,
+    client_local: dial::Local {
+        addr: None,
+        interface: None,
+    },
 });
 
 // ---- WebTransport requests ------------------------------------------------------------------
@@ -180,6 +189,18 @@ enum Cmd {
         key: String,
         reply: Option<Reply>,
     },
+    OpenPath {
+        sid: i64,
+        local: dial::Local,
+        remote: Option<std::net::SocketAddr>,
+        backup: bool,
+        reply: Option<Reply>,
+    },
+    AbandonPath {
+        sid: i64,
+        path: u64,
+        reply: Option<Reply>,
+    },
 }
 
 struct Server {
@@ -206,6 +227,20 @@ impl Drop for Server {
 }
 
 impl Server {
+    /// The owner of one outbound connection, still to be dialled.
+    fn outbound(id: i64) -> Arc<Self> {
+        Arc::new(Self {
+            id,
+            cmds: Mutex::new(VecDeque::new()),
+            stop: AtomicBool::new(false),
+            waker: OnceLock::new(),
+            thread: Mutex::new(None),
+            net_thread: OnceLock::new(),
+            oneshot: true,
+            wt: WtPolicy::default(),
+        })
+    }
+
     fn wake(&self) {
         if let Some(w) = self.waker.get() {
             unsafe { qs_waker_wake(w.0) };
@@ -340,6 +375,61 @@ impl Net {
         session(sid).filter(|s| Arc::ptr_eq(&s.server, &self.server))
     }
 
+    fn new(ep: *mut QsEndpoint, server: Arc<Server>, seed: Option<Arc<Session>>) -> Self {
+        Self {
+            ep,
+            server,
+            by_conn: seed.map(|s| (s.conn, s)).into_iter().collect(),
+            sends: HashMap::new(),
+            fin_seen: HashSet::new(),
+            notified: HashSet::new(),
+            send_errors: Vec::new(),
+        }
+    }
+
+    /// The path ID or a negative `QS_ERR_*`.
+    fn open_path(
+        &mut self,
+        sid: i64,
+        local: &dial::Local,
+        remote: Option<std::net::SocketAddr>,
+        backup: bool,
+    ) -> i64 {
+        let Some(s) = self.session_for(sid) else {
+            return i64::from(QS_ERR_NOT_FOUND);
+        };
+        let mut peer = [0 as c_char; 64];
+        // SAFETY: the endpoint lives as long as `self`; every string outlives its call.
+        unsafe {
+            let to = match remote {
+                Some(r) => r,
+                None => {
+                    qs_conn_peer_addr(self.ep, s.conn, peer.as_mut_ptr(), peer.len());
+                    match CStr::from_ptr(peer.as_ptr()).to_string_lossy().parse() {
+                        Ok(a) => a,
+                        Err(_) => return i64::from(QS_ERR_NOT_FOUND),
+                    }
+                }
+            };
+            let from = match local.bind_address(to).map(|a| CString::new(a.to_string())) {
+                Ok(Ok(a)) => a,
+                _ => return i64::from(QS_ERR_ARG),
+            };
+            let Ok(to) = CString::new(to.to_string()) else {
+                return i64::from(QS_ERR_ARG);
+            };
+            let interface = local.interface_ptr();
+            qs_path_open(
+                self.ep,
+                s.conn,
+                from.as_ptr(),
+                interface,
+                to.as_ptr(),
+                c_int::from(backup),
+            )
+        }
+    }
+
     fn exec(&mut self, cmd: Cmd) -> i64 {
         match cmd {
             Cmd::Send { sid, stream, data } => {
@@ -438,6 +528,35 @@ impl Net {
                     let _ = r.send(i64::from(ok));
                 }
                 i64::from(ok)
+            }
+            Cmd::OpenPath {
+                sid,
+                local,
+                remote,
+                backup,
+                reply,
+            } => {
+                if cancelled(&reply) {
+                    return i64::from(QS_ERR_AGAIN);
+                }
+                let r = self.open_path(sid, &local, remote, backup);
+                if let Some((tx, _)) = reply {
+                    let _ = tx.send(r);
+                }
+                r
+            }
+            Cmd::AbandonPath { sid, path, reply } => {
+                if cancelled(&reply) {
+                    return i64::from(QS_ERR_AGAIN);
+                }
+                let r = self.session_for(sid).map_or(QS_ERR_NOT_FOUND, |s| {
+                    // SAFETY: the endpoint lives as long as `self`.
+                    unsafe { qs_path_abandon(self.ep, s.conn, path) }
+                });
+                if let Some((tx, _)) = reply {
+                    let _ = tx.send(i64::from(r));
+                }
+                i64::from(r)
             }
             Cmd::Close { sid, code, reason } => {
                 let Some(s) = self.session_for(sid) else {
@@ -946,6 +1065,20 @@ fn handle_event(env: &mut JNIEnv, cb: &GlobalRef, ev: QsEvent, buf: &mut [u8]) {
             cb_closed(env, cb, s.id, ev.code, &reason);
             unsafe { qs_conn_release(ep, ev.conn) };
         }
+        QS_EV_PATH_USABLE | QS_EV_PATH_FAILED | QS_EV_PATH_CLOSED => {
+            let Some(sid) = with_net(|n| n.by_conn.get(&ev.conn).map(|s| s.id)).flatten() else {
+                return;
+            };
+            let what = match ev.kind {
+                QS_EV_PATH_USABLE => "can carry data".to_string(),
+                QS_EV_PATH_FAILED => "does not deliver".to_string(),
+                _ => format!("is closed (code {:#x})", ev.code),
+            };
+            eprintln!(
+                "quicst-jni: session {sid}: network path {} {what}",
+                ev.stream
+            );
+        }
         _ => {}
     }
 }
@@ -967,15 +1100,7 @@ fn network_thread(
     };
     let _ = server.net_thread.set(thread::current().id());
     NET.with(|n| {
-        *n.borrow_mut() = Some(Net {
-            ep: ep.0,
-            server: server.clone(),
-            by_conn: seed.map(|s| (s.conn, s)).into_iter().collect(),
-            sends: HashMap::new(),
-            fin_seen: HashSet::new(),
-            notified: HashSet::new(),
-            send_errors: Vec::new(),
-        });
+        *n.borrow_mut() = Some(Net::new(ep.0, server.clone(), seed));
     });
     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         run_loop(&server, ep.0, &mut env, &cb, first)
@@ -1141,6 +1266,11 @@ fn jstr(env: &mut JNIEnv, s: &JString) -> Option<String> {
     env.get_string(s).ok().map(Into::into)
 }
 
+/// `None` for null.
+fn jstr_or_null(env: &mut JNIEnv, s: &JString) -> Option<String> {
+    (!s.is_null()).then(|| jstr(env, s)).flatten()
+}
+
 /// A Java `String[]` without its nulls.
 fn jstrings(env: &mut JNIEnv, a: &JObjectArray) -> Option<Vec<String>> {
     if a.is_null() {
@@ -1299,6 +1429,7 @@ pub extern "system" fn Java_org_red5_server_net_quicst_QuicstServer_createServer
         }
         cfg.max_datagram_size = set.max_datagram;
         cfg.keep_alive_ms = set.keep_alive_ms;
+        cfg.max_paths = set.max_paths;
         let set_secret_snapshot = set.reset_secret;
         let ticket_key = set.ticket_key;
         cfg.enable_0rtt = c_int::from(set.zero_rtt);
@@ -1586,21 +1717,25 @@ fn open_stream(
     tail: Option<Arc<QsBuf>>,
 ) -> jlong {
     let data = bytes(env, data);
-    let Some(s) = session(sid) else { return -1 };
+    let open = |reply| Cmd::Open {
+        sid,
+        bidi,
+        data,
+        tail,
+        reply,
+    };
+    ask(sid, open).unwrap_or(-1)
+}
+
+/// Run a command on the network thread of `sid` and wait for its result; `None` if the session is
+/// gone or the thread does not get to it in time, and then it will not run it later.
+fn ask(sid: i64, cmd: impl FnOnce(Option<Reply>) -> Cmd) -> Option<i64> {
+    let s = session(sid)?;
     if on_net_thread(&s.server) {
-        return with_net(|n| {
-            n.exec(Cmd::Open {
-                sid,
-                bidi,
-                data,
-                tail,
-                reply: None,
-            })
-        })
-        .unwrap_or(-1);
+        return with_net(|n| n.exec(cmd(None)));
     }
     if s.server.stop.load(Ordering::Acquire) {
-        return -1;
+        return None;
     }
     let (tx, rx) = mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
@@ -1608,18 +1743,13 @@ fn open_stream(
         .cmds
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .push_back(Cmd::Open {
-            sid,
-            bidi,
-            data,
-            tail,
-            reply: Some((tx, cancel.clone())),
-        });
+        .push_back(cmd(Some((tx, cancel.clone()))));
     s.server.wake();
-    rx.recv_timeout(Duration::from_secs(5)).unwrap_or_else(|_| {
+    let r = rx.recv_timeout(Duration::from_secs(5)).ok();
+    if r.is_none() {
         cancel.store(true, Ordering::Release);
-        -1
-    })
+    }
+    r
 }
 
 #[unsafe(no_mangle)]
@@ -1930,6 +2060,25 @@ pub extern "system" fn Java_org_red5_server_net_quicst_QuicstServer_configureWor
     .unwrap_or(JNI_FALSE)
 }
 
+/// Let connections of servers and clients created afterwards use up to `max_paths` network paths
+/// at once (RFC 10069), if the peer allows it too; 0 or 1 turns this off. False if it is not in
+/// 0..=8.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_red5_server_net_quicst_QuicstServer_configureMultipathNative(
+    _env: JNIEnv,
+    _class: JClass,
+    max_paths: jint,
+) -> jboolean {
+    std::panic::catch_unwind(|| {
+        let Some(n) = u32::try_from(max_paths).ok().filter(|n| *n <= 8) else {
+            return JNI_FALSE;
+        };
+        SETTINGS.lock().unwrap_or_else(|e| e.into_inner()).max_paths = n;
+        JNI_TRUE
+    })
+    .unwrap_or(JNI_FALSE)
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_org_red5_server_net_quicst_QuicstServer_configurePathQualityThresholdsNative(
     _env: JNIEnv,
@@ -2049,6 +2198,7 @@ pub extern "system" fn Java_org_red5_server_net_quicst_QuicstClient_connectNativ
             cfg.ca_path = ca_c.as_ptr();
         }
         cfg.insecure_skip_verify = c_int::from(insecure != JNI_FALSE);
+        let local;
         {
             let set = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
             if set.idle_ms > 0 {
@@ -2066,10 +2216,12 @@ pub extern "system" fn Java_org_red5_server_net_quicst_QuicstClient_connectNativ
             }
             cfg.max_datagram_size = set.max_datagram;
             cfg.keep_alive_ms = set.keep_alive_ms;
+            cfg.max_paths = set.max_paths;
+            local = set.client_local.clone();
         }
         let mut attempts = Vec::new();
         for target in targets {
-            match dial::Attempt::new(&cfg, target) {
+            match dial::Attempt::new(&cfg, target, &local) {
                 Ok(a) => attempts.push(a),
                 Err(e) => eprintln!("quicst-jni: cannot create the client endpoint: {e}"),
             }
@@ -2078,16 +2230,7 @@ pub extern "system" fn Java_org_red5_server_net_quicst_QuicstClient_connectNativ
             return -1;
         }
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        let server = Arc::new(Server {
-            id,
-            cmds: Mutex::new(VecDeque::new()),
-            stop: AtomicBool::new(false),
-            waker: OnceLock::new(),
-            thread: Mutex::new(None),
-            net_thread: OnceLock::new(),
-            oneshot: true,
-            wt: WtPolicy::default(),
-        });
+        let server = Server::outbound(id);
         let sid = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         servers(|m| m.insert(id, server.clone()));
         sessions(|m| m.insert(sid, Session::new(sid, 0, server.clone())));
@@ -2108,6 +2251,95 @@ pub extern "system" fn Java_org_red5_server_net_quicst_QuicstClient_connectNativ
         }
     }))
     .unwrap_or(-1)
+}
+
+/// Where clients created afterwards bind: an IP address of this machine, the name of a network
+/// interface (Linux), or both; null or empty means any. One of them is needed for
+/// `openPathNative`. False if the address does not parse.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_red5_server_net_quicst_QuicstClient_configureInterfaceNative(
+    mut env: JNIEnv,
+    _class: JClass,
+    local_address: JString,
+    interface_name: JString,
+) -> jboolean {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let (a, i) = (
+            jstr_or_null(&mut env, &local_address),
+            jstr_or_null(&mut env, &interface_name),
+        );
+        let Some(l) = dial::Local::parse(a, i) else {
+            return JNI_FALSE;
+        };
+        SETTINGS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .client_local = l;
+        JNI_TRUE
+    }))
+    .unwrap_or(JNI_FALSE)
+}
+
+/// Open another network path for a client connection: from an IP address and/or interface of this
+/// machine, to `remote` ("ip:port"; null or empty: the peer's address in use). A backup path
+/// carries data only while no other works. Returns the path ID or a negative `QS_ERR_*`:
+/// `QS_ERR_STATE` (-3) until the handshake is confirmed or if the peer does not allow it,
+/// `QS_ERR_AGAIN` (-5) while no path is free, `QS_ERR_IO` (-4) for the socket.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_red5_server_net_quicst_QuicstClient_openPathNative(
+    mut env: JNIEnv,
+    _class: JClass,
+    client: jlong,
+    local: JString,
+    interface_name: JString,
+    remote: JString,
+    backup: jboolean,
+) -> jlong {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let (a, i) = (
+            jstr_or_null(&mut env, &local),
+            jstr_or_null(&mut env, &interface_name),
+        );
+        let remote = jstr_or_null(&mut env, &remote).filter(|r| !r.is_empty());
+        let (Some(local), Ok(remote)) = (
+            dial::Local::parse(a, i),
+            remote.map(|r| r.parse()).transpose(),
+        ) else {
+            return i64::from(QS_ERR_ARG);
+        };
+        let open = |reply| Cmd::OpenPath {
+            sid: client,
+            local,
+            remote,
+            backup: backup != JNI_FALSE,
+            reply,
+        };
+        ask(client, open).unwrap_or(i64::from(QS_ERR_NOT_FOUND))
+    }))
+    .unwrap_or(i64::from(QS_ERR_INTERNAL))
+}
+
+/// Stop using a network path of a client connection. 0, or a negative `QS_ERR_*`: `QS_ERR_STATE`
+/// (-3) if no other path would remain.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_red5_server_net_quicst_QuicstClient_abandonPathNative(
+    _env: JNIEnv,
+    _class: JClass,
+    client: jlong,
+    path: jlong,
+) -> jint {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(path) = u64::try_from(path) else {
+            return QS_ERR_NOT_FOUND;
+        };
+        let abandon = |reply| Cmd::AbandonPath {
+            sid: client,
+            path,
+            reply,
+        };
+        ask(client, abandon).map_or(QS_ERR_NOT_FOUND, |r| r as jint)
+    }))
+    .unwrap_or(QS_ERR_INTERNAL)
 }
 
 #[cfg(test)]
