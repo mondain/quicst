@@ -745,7 +745,7 @@ impl Connection {
         self.pending.paths.statuses.remove(&id);
         self.pending.paths.cids_blocked.remove(&id);
         self.pending.paths.abandons.insert(id, code);
-        if self.probe_reply.is_some_and(|r| r.slot == slot) {
+        if self.probe_reply.as_ref().is_some_and(|r| r.slot == slot) {
             self.probe_reply = None;
         }
         // The other paths carry on with what this one had not delivered. A probe of its MTU is

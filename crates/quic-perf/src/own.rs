@@ -174,7 +174,9 @@ fn serve_loop(
     );
     #[cfg(feature = "heap-stats")]
     let mut last_heap = Wall::now();
-    let mut conns: HashMap<Handle, (BTreeMap<u64, Request>, Option<Paths>)> = HashMap::new();
+    let mut conns: HashMap<Handle, BTreeMap<u64, Request>> = HashMap::new();
+    // Only with actions: what an idle connection costs is measured with this server.
+    let mut paths: HashMap<Handle, Paths> = HashMap::new();
     let mut stats = ServerStats::default();
     loop {
         let mut busy = drv.pump(&mut ep).map_err(|e| e.to_string())?;
@@ -187,12 +189,13 @@ fn serve_loop(
         let now = drv.now();
         for h in ep.handles() {
             let Some(c) = ep.connection(h) else { continue };
-            let (reqs, paths) = conns.entry(h).or_default();
-            if paths.is_none() && !actions.is_empty() {
-                *paths = Some(Paths::accepted(actions));
-            }
+            let reqs = conns.entry(h).or_default();
+            let mut paths = (!actions.is_empty()).then(|| {
+                let new = || Paths::accepted(actions);
+                paths.entry(h).or_insert_with(new)
+            });
             let before = stats.completed;
-            busy |= serve(c, reqs, &mut stats, paths);
+            busy |= serve(c, reqs, &mut stats, paths.as_deref_mut());
             if let Some(p) = paths {
                 p.step(c, now)?;
             }
@@ -212,6 +215,7 @@ fn serve_loop(
         }
         for h in ep.reap_closed() {
             conns.remove(&h);
+            paths.remove(&h);
             if verbose {
                 eprintln!(
                     "connection {h:?} closed (served={} unsupported={} malformed={})",
@@ -260,12 +264,12 @@ fn serve(
     c: &mut quicst_proto::Connection,
     reqs: &mut BTreeMap<u64, Request>,
     stats: &mut ServerStats,
-    paths: &mut Option<Paths>,
+    mut paths: Option<&mut Paths>,
 ) -> bool {
     let mut progress = false;
     while let Some(e) = c.poll_event() {
         progress = true;
-        if let Some(p) = paths {
+        if let Some(p) = &mut paths {
             p.on_event(&e);
         }
         if let Event::StreamOpened(id) = e {

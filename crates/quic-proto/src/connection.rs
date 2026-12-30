@@ -584,7 +584,7 @@ pub struct Connection {
     /// ECN codepoint it arrived with.
     cur_ecn: u8,
     /// Answer a PATH_CHALLENGE that came from an address that is not our path, alone and there.
-    probe_reply: Option<ProbeReply>,
+    probe_reply: Option<Box<ProbeReply>>,
     /// Size of the datagram being processed.
     cur_len: usize,
     reply_only: bool,
@@ -1824,13 +1824,13 @@ impl Connection {
                 _ if self.paths[pi].closing.is_some() => {} // nothing is sent there any more
                 (Some(from), Some(path)) if from != path => {
                     // Probing from another address: answer there, not on our path.
-                    self.probe_reply = Some(ProbeReply {
+                    self.probe_reply = Some(Box::new(ProbeReply {
                         slot: pi,
                         data: d,
                         to: from,
                         from: self.cur_local,
                         len: self.cur_len,
-                    });
+                    }));
                 }
                 _ => self.paths[pi].response = Some(d),
             },
