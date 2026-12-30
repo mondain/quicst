@@ -124,6 +124,13 @@ impl<C: Controller> Recovery<C> {
     pub fn loss_detection_timer(&self) -> Option<Instant> {
         self.timer
     }
+    /// The round-trip time was measured by other means than an ACK, such as a PATH_CHALLENGE.
+    pub fn on_rtt_measured(&mut self, rtt: Duration) {
+        let max_delay = self.cfg.max_ack_delay;
+        self.rtt
+            .update(rtt, Duration::ZERO, max_delay, self.handshake_confirmed);
+    }
+
     /// Since when 1-RTT packets have been waiting for an acknowledgement without any progress:
     /// the last time something new was acknowledged, or the time the oldest ack-eliciting packet
     /// still outstanding was sent if that is later. `None` with nothing outstanding. Unlike the
@@ -274,8 +281,10 @@ impl<C: Controller> Recovery<C> {
         self.on_ack_received_with(space, ranges, ack_delay, ecn_ce_increase, true, now);
     }
 
-    /// Like [`Self::on_ack_received`]. Without `rtt_sample` the round-trip time is left alone:
-    /// with several network paths an ACK may return over another path than its packets took.
+    /// Like [`Self::on_ack_received`]. With several network paths an ACK may return over another
+    /// path than its packets took; `rtt_sample` is false then. Such an ACK can only raise the
+    /// smoothed round-trip time, for probe timeouts must allow for the way ACKs really take. Each
+    /// counts as twice the probe timeout at most: it may be a copy of one lost long ago.
     pub fn on_ack_received_with<I>(
         &mut self,
         space: Space,
@@ -301,16 +310,21 @@ impl<C: Controller> Recovery<C> {
         );
 
         // RTT sample only if the largest acknowledged packet is newly acknowledged and ack-eliciting.
-        if rtt_sample && let Some(i) = self.spaces[si].index_of(largest) {
+        if let Some(i) = self.spaces[si].index_of(largest) {
             let e = self.spaces[si].entries[i];
             if e.state == State::Sent && e.pkt.ack_eliciting {
-                let latest = now.saturating_since(e.pkt.time_sent);
-                self.rtt.update(
-                    latest,
-                    ack_delay,
-                    self.cfg.max_ack_delay,
-                    self.handshake_confirmed,
-                );
+                let mut latest = now.saturating_since(e.pkt.time_sent);
+                if !rtt_sample {
+                    latest = latest.min(self.pto_duration() * 2);
+                }
+                if rtt_sample || latest > self.rtt.smoothed() {
+                    self.rtt.update(
+                        latest,
+                        ack_delay,
+                        self.cfg.max_ack_delay,
+                        self.handshake_confirmed,
+                    );
+                }
             }
         }
 

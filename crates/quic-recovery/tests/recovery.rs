@@ -257,23 +257,39 @@ fn a_lost_mtu_probe_leaves_the_window_alone_and_a_lost_packet_does_not() {
     }
 }
 
-/// With several paths an ACK can come back over another path than the one its packets took; the
-/// time it took then says nothing about this one.
+/// With several paths an ACK can come back over another path than the one its packets took. A fast
+/// way back does not make this path faster, but the probe timeout must allow for a slow one.
 #[test]
-fn an_ack_without_a_sample_leaves_rtt_alone() {
+fn an_ack_by_another_path_can_only_raise_the_rtt() {
     let mut r = rec(true);
-    for (pn, at) in [(0, 0), (1, 100)] {
+    for (pn, at) in [(0, 0), (1, 100), (2, 200)] {
         send(&mut r, Space::Application, pn, at);
     }
     r.on_ack_received(Space::Application, [(0, 0)], ms(0), false, t(50));
     let before = (r.rtt().smoothed(), r.rtt().var(), r.rtt().min());
-    r.on_ack_received_with(Space::Application, [(1, 1)], ms(0), false, false, t(400));
+    r.on_ack_received_with(Space::Application, [(1, 1)], ms(0), false, false, t(130));
     assert_eq!((r.rtt().smoothed(), r.rtt().var(), r.rtt().min()), before);
     assert_eq!(r.rtt().latest(), ms(50));
-    assert_eq!((r.acked().len(), r.bytes_in_flight()), (1, 0), "still acks");
-    send(&mut r, Space::Application, 2, 400);
-    r.on_ack_received_with(Space::Application, [(2, 2)], ms(0), false, true, t(480));
-    assert_eq!(r.rtt().latest(), ms(80));
+    assert_eq!(r.acked().len(), 1, "still acks");
+    let pto = r.pto_duration();
+    r.on_ack_received_with(Space::Application, [(2, 2)], ms(0), false, false, t(600));
+    assert_eq!((r.rtt().latest(), r.rtt().min()), (pto * 2, ms(50)));
+    // If that is how long they take from now on, a few are enough.
+    for pn in 3..8 {
+        send(&mut r, Space::Application, pn, 600 + pn * 500);
+        let at = t(1000 + pn * 500);
+        r.on_ack_received_with(Space::Application, [(pn, pn)], ms(0), false, false, at);
+    }
+    assert!(r.pto_duration() > ms(400), "{:?}", r.pto_duration());
+}
+
+#[test]
+fn a_round_trip_measured_otherwise_counts_like_an_ack() {
+    let mut r = rec(true);
+    r.on_rtt_measured(ms(80));
+    assert_eq!((r.rtt().smoothed(), r.rtt().min()), (ms(80), ms(80)));
+    r.on_rtt_measured(ms(160));
+    assert_eq!(r.rtt().smoothed(), ms(90));
 }
 
 /// New sends must not move it, or a steady sender would never notice a dead path.

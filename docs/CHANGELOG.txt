@@ -14,13 +14,20 @@ Added
       C: qs_config.max_paths, qs_bind_interface, qs_path_*, qs_input_from, qs_output_to and three
       events. Java (JNI): QuicstServer.configureMultipathNative and
       QuicstClient.configureInterfaceNative, openPathNative and abandonPathNative.
+      For your own I/O: handle_datagram_on, tx_local and Connection::poll_retired_peer_token,
+      Endpoint::path_send_failed, UdpSocket::bind_on, bind_interface, interface and wait_any.
+  - Stats::datagrams_too_large: queued datagrams dropped because the path in use takes less.
   - quic-perf: --max-paths, --local, --path, --at and --interval. tools/multipath-netns.sh measures
     failover over two virtual links.
 
 Changed
   - C: qs_config_default is now a macro that passes the size of the caller's struct to the new
     qs_config_init, since qs_config has grown. Source code is unaffected. Programs built with an
-    older header keep working.
+    older header keep working. The exported function qs_config_default still exists for them and
+    fills only the 0.5.1 fields: bindings that call it by name must call qs_config_init to use
+    max_paths.
+  - Connection::migrate returns false if the server's transport parameters forbid migration
+    (disable_active_migration, RFC 9000 section 9.1). It moved anyway before.
 
 Fixed
   - A server no longer processes 1-RTT packets that arrive before its handshake is complete

@@ -54,7 +54,7 @@ Claims are source-verified or covered by a named test; "not audited" means we di
 
 | Peer | Result |
 |---|---|
-| picoquic, msquic | 41-case matrix passes, both directions, including Retry, key update at 500 packets, NAT rebinding, migration and a large ClientHello (`tools/interop.sh`); rerun on 2026-12-15 at 0.4.0; it also passes with the post-quantum build, where these two peers negotiate a classical group |
+| picoquic, msquic | 49-case matrix passes, both directions, including Retry, key update at 500 packets, NAT rebinding, migration and a large ClientHello (`tools/interop.sh`); rerun on 2026-12-15 at 0.4.0; it also passes with the post-quantum build, where these two peers negotiate a classical group |
 | kuic | Passes as client and server (Retry, key update) |
 | Bulk transfer, native pairs, 200 MB download | quicst 11.7 Gbit/s, mvfstr 11.1 (its own tperf, 5 s), kuic 10.1, msquic 9.0, picoquic 6.5, with GSO and 8 MiB socket buffers (benchmarks/2026-12-15-full-rerun-0.4.0.md). imquic cannot run this protocol; in an echo workload quicst does 5.9 Gbit/s on one connection and imquic 1.0 |
 | Idle memory per stream | quicst about 548 bytes, picoquic 548, imquic 579, kuic 714, msquic 5,303 (2026-12-15) |

@@ -614,3 +614,34 @@ fn an_ack_owed_when_every_path_is_gone_wakes_nobody() {
     let next = net.server().poll_timeout().unwrap();
     assert!(next > now, "stuck");
 }
+
+/// A peer may answer a PATH_CHALLENGE without any ACK beside it. The answer counts, and is timed,
+/// even if later questions have gone out since.
+#[test]
+fn a_late_answer_to_an_earlier_question_counts() {
+    let mut net = MultiNet::connected(2);
+    net.open_usable(true);
+    let c = &mut net.client;
+    let start = net.now;
+    c.path_down(start, 0).unwrap();
+    let slot = c.paths.find(0).unwrap();
+    let mut now = start;
+    while c.paths[slot].asked.len() < 3 {
+        now = now + Duration::from_millis(10);
+        c.handle_timeout(now);
+        assert!(now.saturating_since(start) < Duration::from_secs(5));
+    }
+    let failed = |c: &Connection| matches!(c.paths[slot].health, crate::failover::Health::Failed(f) if f.good_since.is_none());
+    assert!(failed(c));
+    let (first, at) = c.paths[slot].asked[0];
+    let now = at + Duration::from_millis(1500);
+    c.on_asked_answer(slot, now, [0; 8]);
+    assert!(failed(c), "nobody asked that");
+    c.on_asked_answer(slot, now, first);
+    assert!(!failed(c), "on trial, or in use again");
+    assert_eq!(
+        c.paths[slot].recovery.rtt().latest(),
+        Duration::from_millis(1500)
+    );
+    assert_eq!(c.paths[slot].asked.len(), 2, "still waiting for the others");
+}
