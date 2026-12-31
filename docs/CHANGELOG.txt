@@ -28,6 +28,8 @@ Changed
     max_paths.
   - Connection::migrate returns false if the server's transport parameters forbid migration
     (disable_active_migration, RFC 9000 section 9.1). It moved anyway before.
+  - A stream stopped with stream_stop_sending (qs_stream_stop_sending) can be read only until all of
+    it has arrived. It is then dropped, and reading it gives an unknown-stream error.
 
 Fixed
   - A server no longer processes 1-RTT packets that arrive before its handshake is complete
@@ -36,6 +38,13 @@ Fixed
     our side: reading it then gave an unknown-stream error in place of the end.
   - The buffers of the Initial and Handshake levels are released once the handshake is confirmed.
     They stayed for the life of the connection.
+  - A stream that was stopped after its end had arrived, and never read, was not freed. After 256 of
+    them (the default limit) the peer could open no more one-way streams.
+  - What was unread when the peer reset a stream is returned to the connection's flow-control
+    window. It was lost for good, so many resets could block a connection.
+  - A reliable reset (RESET_STREAM_AT) that arrives before its data no longer counts that data twice
+    in the connection's window. The calculation could overflow: a panic in builds with overflow
+    checks, otherwise a window that was not extended any more.
 
 0.5.1 (2026-12-25)
 ------------------
