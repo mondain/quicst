@@ -1862,7 +1862,7 @@ impl Connection {
         self.check_peer_can_send(id)?;
         self.open_peer_streams(id)?;
         let known = self.streams.get(&id).is_some_and(|s| s.recv.is_some());
-        let mut new_bytes = 0;
+        let (mut new_bytes, mut unread) = (0, 0);
         if let Some(r) = self.streams.get_mut(&id).and_then(|s| s.recv.as_mut()) {
             if fin > r.max {
                 return Err((
@@ -1876,6 +1876,7 @@ impl Connection {
                 .map_err(|_| (FINAL_SIZE_ERROR, "reset final size"))?;
             if reliable == 0 {
                 r.reset = true;
+                unread = r.buf.unread();
                 r.buf.discard();
             } else if !r.reset {
                 // Keep the smallest reliable size seen; the error code goes with it.
@@ -1889,8 +1890,8 @@ impl Connection {
         if self.data_received > self.recv_max_data {
             return Err((FLOW_CONTROL_ERROR, "connection window exceeded"));
         }
-        self.data_consumed += new_bytes;
         if reliable == 0 {
+            self.on_consumed(unread);
             self.stream_maybe_closed(id);
             if known {
                 self.events.push_back(Event::StreamReset(id, code));
@@ -1915,7 +1916,9 @@ impl Connection {
         }
         r.reset = true;
         r.reset_at = None;
+        let unread = r.buf.unread();
         r.buf.discard();
+        self.on_consumed(unread);
         self.stream_maybe_closed(id);
         self.events.push_back(Event::StreamReset(id, code));
     }
