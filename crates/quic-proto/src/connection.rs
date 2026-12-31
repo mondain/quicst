@@ -1862,7 +1862,7 @@ impl Connection {
         self.check_peer_can_send(id)?;
         self.open_peer_streams(id)?;
         let known = self.streams.get(&id).is_some_and(|s| s.recv.is_some());
-        let mut new_bytes = 0;
+        let (mut new_bytes, mut unread) = (0, 0);
         if let Some(r) = self.streams.get_mut(&id).and_then(|s| s.recv.as_mut()) {
             if fin > r.max {
                 return Err((
@@ -1876,6 +1876,7 @@ impl Connection {
                 .map_err(|_| (FINAL_SIZE_ERROR, "reset final size"))?;
             if reliable == 0 {
                 r.reset = true;
+                unread = r.buf.unread();
                 r.buf.discard();
             } else if !r.reset {
                 // Keep the smallest reliable size seen; the error code goes with it.
@@ -1889,8 +1890,8 @@ impl Connection {
         if self.data_received > self.recv_max_data {
             return Err((FLOW_CONTROL_ERROR, "connection window exceeded"));
         }
-        self.data_consumed += new_bytes;
         if reliable == 0 {
+            self.on_consumed(unread);
             self.stream_maybe_closed(id);
             if known {
                 self.events.push_back(Event::StreamReset(id, code));
@@ -1902,7 +1903,7 @@ impl Connection {
     }
 
     /// A reliable reset takes effect once the application has read the bytes below its
-    /// reliable size: then the stream reads as reset.
+    /// reliable size, or wants none of them: then the stream reads as reset.
     fn fire_reset_at(&mut self, id: u64) {
         let Some(r) = self.streams.get_mut(&id).and_then(|s| s.recv.as_mut()) else {
             return;
@@ -1910,12 +1911,14 @@ impl Connection {
         let Some((code, reliable)) = r.reset_at.as_deref().copied() else {
             return;
         };
-        if r.reset || r.buf.read_offset() < reliable {
+        if r.reset || (r.buf.read_offset() < reliable && r.stop_sending.is_none()) {
             return;
         }
         r.reset = true;
         r.reset_at = None;
+        let unread = r.buf.unread();
         r.buf.discard();
+        self.on_consumed(unread);
         self.stream_maybe_closed(id);
         self.events.push_back(Event::StreamReset(id, code));
     }
@@ -1938,6 +1941,7 @@ impl Connection {
                 (FLOW_CONTROL_ERROR, "too many out-of-order chunks")
             }
         })?;
+        let stopped = r.stop_sending.is_some() && r.buf.is_complete();
         let wake = !r.notified && (r.buf.readable() > 0 || r.buf.is_complete());
         if wake {
             r.notified = true;
@@ -1946,7 +1950,9 @@ impl Connection {
         if self.data_received > self.recv_max_data {
             return Err((FLOW_CONTROL_ERROR, "connection window exceeded"));
         }
-        if wake {
+        if stopped {
+            self.drop_if_stopped(id);
+        } else if wake {
             self.events.push_back(Event::StreamReadable(id));
         }
         Ok(())
@@ -3105,7 +3111,8 @@ impl Connection {
         Ok(true)
     }
 
-    /// Ask the peer to stop sending on a stream.
+    /// Ask the peer to stop sending on a stream. What has arrived can still be read, until all of
+    /// the stream has: then it is dropped, read or not.
     pub fn stream_stop_sending(&mut self, id: u64, code: u64) -> Result<(), StreamError> {
         let r = self
             .streams
@@ -3116,7 +3123,36 @@ impl Connection {
             r.stop_sending = Some(code);
             self.pending.stop_sendings.insert(id);
         }
+        self.fire_reset_at(id);
+        self.drop_if_stopped(id);
         Ok(())
+    }
+
+    /// Free the receiving side of a stream the application has stopped, once all of it is here.
+    /// The peer will not reset it any more, and the application need not read it.
+    fn drop_if_stopped(&mut self, id: u64) {
+        let Some(r) = self.streams.get_mut(&id).and_then(|s| s.recv.as_mut()) else {
+            return;
+        };
+        if r.stop_sending.is_none() || r.reset || r.reset_at.is_some() || !r.buf.is_complete() {
+            return;
+        }
+        let unread = r.buf.unread();
+        r.buf.discard();
+        self.pending.max_stream_data.remove(&id);
+        self.on_consumed(unread);
+        self.stream_maybe_closed(id);
+    }
+
+    /// The application is done with `n` more bytes: extend the connection window once half of it
+    /// is consumed.
+    fn on_consumed(&mut self, n: u64) {
+        self.data_consumed += n;
+        let conn_window = self.cfg.initial_max_data;
+        if self.recv_max_data - self.data_consumed < conn_window / 2 {
+            self.recv_max_data = self.data_consumed + conn_window;
+            self.pending.max_data = true;
+        }
     }
 
     /// Read from a stream. Returns the byte count and whether the stream has ended.
@@ -3135,18 +3171,13 @@ impl Connection {
         if r.buf.readable() == 0 {
             r.notified = false;
         }
-        self.data_consumed += n as u64;
         // Extend the stream window once half of it is consumed.
         let window = self.cfg.initial_max_stream_data;
         if r.max - r.buf.read_offset() < window / 2 && !fin {
             r.max = r.buf.read_offset() + window;
             self.pending.max_stream_data.insert(id);
         }
-        let conn_window = self.cfg.initial_max_data;
-        if self.recv_max_data - self.data_consumed < conn_window / 2 {
-            self.recv_max_data = self.data_consumed + conn_window;
-            self.pending.max_data = true;
-        }
+        self.on_consumed(n as u64);
         if fin {
             self.stream_maybe_closed(id);
         }
