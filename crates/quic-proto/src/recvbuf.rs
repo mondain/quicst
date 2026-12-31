@@ -190,6 +190,11 @@ impl RecvBuf {
         self.final_size == Some(self.read)
     }
 
+    /// Bytes received, in order or not, that the application has not read.
+    pub fn unread(&self) -> u64 {
+        self.highest - self.read
+    }
+
     /// Discard buffered data (stream reset by the peer or abandoned locally).
     pub fn discard(&mut self) {
         self.ready = VecDeque::new();
