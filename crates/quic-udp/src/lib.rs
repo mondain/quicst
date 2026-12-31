@@ -132,6 +132,24 @@ pub fn bind_member(addr: SocketAddr, index: usize, count: usize) -> io::Result<U
     Ok(s)
 }
 
+/// Block until one of `socks` is readable, or writable if its entry in `writable` is true, a
+/// [`Waker`] of any of them fires or `timeout` passes. Returns true if something happened. Both
+/// slices have the same length, at least 1.
+pub fn wait_any(
+    socks: &[&UdpSocket],
+    writable: &[bool],
+    timeout: Option<std::time::Duration>,
+) -> io::Result<bool> {
+    if socks.is_empty() || socks.len() != writable.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "one `writable` entry per socket, and at least one socket",
+        ));
+    }
+    let inner: Vec<&imp::Socket> = socks.iter().map(|s| &s.inner).collect();
+    imp::Socket::wait_any(&inner, writable, timeout)
+}
+
 /// A non-blocking UDP socket with batching.
 pub struct UdpSocket {
     inner: imp::Socket,
@@ -143,6 +161,24 @@ impl UdpSocket {
     pub fn bind(addr: SocketAddr) -> io::Result<Self> {
         Ok(Self {
             inner: imp::Socket::bind(addr)?,
+        })
+    }
+
+    /// Like [`UdpSocket::bind`], and with an `interface` such as `wlan0`, send and receive through
+    /// that one only, whatever the routing table says (Linux, `SO_BINDTODEVICE`; elsewhere
+    /// `ErrorKind::Unsupported`). An address alone does not decide which interface traffic takes.
+    pub fn bind_on(addr: SocketAddr, interface: Option<&str>) -> io::Result<Self> {
+        let Some(name) = interface else {
+            return Self::bind(addr);
+        };
+        if name.is_empty() || name.contains('\0') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "not an interface name",
+            ));
+        }
+        Ok(Self {
+            inner: imp::Socket::bind_interface(addr, name)?,
         })
     }
 
@@ -321,6 +357,43 @@ mod tests {
         t.join().unwrap();
         // The signal was consumed: the next wait runs to its timeout.
         assert!(!rx.wait_readable(Some(Duration::from_millis(20))).unwrap());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_socket_can_be_tied_to_an_interface() {
+        let any = "0.0.0.0:0".parse().unwrap();
+        let lo = UdpSocket::bind_on(any, Some("lo")).unwrap();
+        let rx = UdpSocket::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        lo.send(rx.local_addr().unwrap(), b"x", 0).unwrap();
+        assert_eq!(drain(&rx, 1), vec![b"x".to_vec()]);
+        assert_eq!(lo.inner.interface().unwrap(), "lo");
+        assert_eq!(rx.inner.interface().unwrap(), "");
+        assert!(UdpSocket::bind_on(any, Some("no-such-if0")).is_err());
+        for bad in ["", "lo\0"] {
+            let e = UdpSocket::bind_on(any, Some(bad)).err().unwrap();
+            assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+        }
+    }
+
+    #[test]
+    fn a_wait_on_several_sockets_sees_each() {
+        let (a, b) = pair();
+        let tx = UdpSocket::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let (long, short) = (Duration::from_secs(5), Duration::from_millis(20));
+        let wait = |w: [bool; 2], t| wait_any(&[&a, &b], &w, Some(t)).unwrap();
+        assert!(!wait([false; 2], short));
+        for s in [&a, &b] {
+            tx.send(s.local_addr().unwrap(), b"x", 0).unwrap();
+            assert!(wait([false; 2], long));
+            assert_eq!(drain(s, 1).len(), 1);
+            assert!(!wait([false; 2], short));
+            s.waker().wake();
+            assert!(wait([false; 2], long));
+            assert!(!wait([false; 2], short), "one wake, one return");
+        }
+        assert!(wait([false, true], long), "the second has room to send");
+        assert!(wait_any(&[&a], &[], None).is_err());
     }
 
     #[test]
