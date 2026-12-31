@@ -251,6 +251,22 @@ impl<C: Controller> Recovery<C> {
     ) where
         I: IntoIterator<Item = (u64, u64)>,
     {
+        self.on_ack_received_with(space, ranges, ack_delay, ecn_ce_increase, true, now);
+    }
+
+    /// Like [`Self::on_ack_received`]. Without `rtt_sample` the round-trip time is left alone:
+    /// with several network paths an ACK may return over another path than its packets took.
+    pub fn on_ack_received_with<I>(
+        &mut self,
+        space: Space,
+        ranges: I,
+        ack_delay: Duration,
+        ecn_ce_increase: bool,
+        rtt_sample: bool,
+        now: Instant,
+    ) where
+        I: IntoIterator<Item = (u64, u64)>,
+    {
         self.acked.clear();
         self.lost.clear();
         let mut ranges = ranges.into_iter().peekable();
@@ -265,7 +281,7 @@ impl<C: Controller> Recovery<C> {
         );
 
         // RTT sample only if the largest acknowledged packet is newly acknowledged and ack-eliciting.
-        if let Some(i) = self.spaces[si].index_of(largest) {
+        if rtt_sample && let Some(i) = self.spaces[si].index_of(largest) {
             let e = self.spaces[si].entries[i];
             if e.state == State::Sent && e.pkt.ack_eliciting {
                 let latest = now.saturating_since(e.pkt.time_sent);

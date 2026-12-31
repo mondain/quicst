@@ -256,3 +256,22 @@ fn a_lost_mtu_probe_leaves_the_window_alone_and_a_lost_packet_does_not() {
         assert_eq!(r.window() < before, !probe, "probe={probe}");
     }
 }
+
+/// With several paths an ACK can come back over another path than the one its packets took; the
+/// time it took then says nothing about this one.
+#[test]
+fn an_ack_without_a_sample_leaves_rtt_alone() {
+    let mut r = rec(true);
+    for (pn, at) in [(0, 0), (1, 100)] {
+        send(&mut r, Space::Application, pn, at);
+    }
+    r.on_ack_received(Space::Application, [(0, 0)], ms(0), false, t(50));
+    let before = (r.rtt().smoothed(), r.rtt().var(), r.rtt().min());
+    r.on_ack_received_with(Space::Application, [(1, 1)], ms(0), false, false, t(400));
+    assert_eq!((r.rtt().smoothed(), r.rtt().var(), r.rtt().min()), before);
+    assert_eq!(r.rtt().latest(), ms(50));
+    assert_eq!((r.acked().len(), r.bytes_in_flight()), (1, 0), "still acks");
+    send(&mut r, Space::Application, 2, 400);
+    r.on_ack_received_with(Space::Application, [(2, 2)], ms(0), false, true, t(480));
+    assert_eq!(r.rtt().latest(), ms(80));
+}

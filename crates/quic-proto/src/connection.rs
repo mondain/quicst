@@ -10,9 +10,9 @@ use quicst_recovery::{
     Space as RSpace, TimeoutAction,
 };
 use quicst_wire::{
-    ConnectionCloseFrame, ConnectionId, Frame, Frames, Header, PacketType, TransportParams,
-    VERSION_1, VarInt, Writer, decode_packet_number, packet_number_len, write_ack, write_long,
-    write_short,
+    AckFrame, ConnectionCloseFrame, ConnectionId, Frame, Frames, Header, PacketType,
+    TransportParams, VERSION_1, VarInt, Writer, decode_packet_number, packet_number_len, write_ack,
+    write_long, write_path_ack, write_short,
 };
 use rind::rand;
 use rustls::quic::KeyChange;
@@ -30,6 +30,9 @@ const MAX_PENDING_RETIRES: usize = 64;
 const MAX_QUEUED_DATAGRAMS: usize = 1024;
 const MAX_QUEUED_DATAGRAM_BYTES: usize = 1 << 20;
 const MIN_INITIAL: usize = 1200;
+
+/// Most paths one connection may use at once, whatever the configuration says.
+const MAX_PATHS: u32 = 8;
 
 // Transport error codes, RFC 9000 section 20.1.
 const NO_ERROR: u64 = 0;
@@ -129,6 +132,13 @@ pub struct Config {
     /// Server: most connections still handshaking before the endpoint answers every new Initial
     /// with a Retry, whether or not Retry is switched on.
     pub max_pending_handshakes: usize,
+    /// Unstable, not finished: network paths the connection may use at once (RFC 10069). 1 is off,
+    /// more than 8 counts as 8.
+    #[doc(hidden)]
+    pub max_paths: u32,
+    /// Unstable, not finished: how often an unused path is pinged (zero: never).
+    #[doc(hidden)]
+    pub path_keep_alive: Duration,
 }
 
 impl Default for Config {
@@ -157,6 +167,8 @@ impl Default for Config {
             handshake_timeout: Duration::from_secs(10),
             max_connections: 100_000,
             max_pending_handshakes: 4_096,
+            max_paths: 1,
+            path_keep_alive: Duration::from_secs(15),
         }
     }
 }
@@ -325,8 +337,13 @@ struct KeyUpdate {
     recv_phase: bool,
     /// Receive keys of the previous generation, for packets reordered across an update.
     prev_recv: Option<crate::crypto::PacketKey>,
-    /// Packet number of the first packet received in the current receive generation.
-    cur_first_pn: u64,
+    /// Multipath: when `prev_recv` is no longer used.
+    prev_until: Option<Instant>,
+    /// Updates of our send key.
+    send_gen: u64,
+    /// Multipath: when the next update may start; `None` until the peer has acknowledged a
+    /// packet sent with the current key.
+    next_update_at: Option<Instant>,
     /// Next generation's keys, derived on the first packet with a flipped phase bit and kept
     /// until one authenticates, so a forged packet cannot make us derive twice.
     pending: Option<rustls::quic::PacketKeySet>,
@@ -341,9 +358,9 @@ struct KeyUpdate {
 }
 
 /// Keys and handshake data of one encryption level.
-struct PnSpace {
+pub(crate) struct PnSpace {
     send: Option<DirKeys>,
-    recv: Option<DirKeys>,
+    pub(crate) recv: Option<DirKeys>,
     crypto_tx: SendBuf,
     crypto_rx: RecvBuf,
 }
@@ -534,12 +551,18 @@ pub struct Connection {
     reply_only: bool,
     tx_dest: Option<SocketAddr>,
     peer_cid_set: bool,
-    spaces: [PnSpace; 3],
+    pub(crate) spaces: [PnSpace; 3],
     /// Packet number state of the Initial and Handshake spaces; 1-RTT numbers belong to the path.
     hs_pn: [PnState; 2],
     /// The path the connection started on.
-    path0: Path,
-    peer: Option<TransportParams>,
+    pub(crate) path0: Path,
+    pub(crate) peer: Option<TransportParams>,
+    /// Both sides offered multipath.
+    multipath: bool,
+    /// Highest path ID the peer may use, as we told it.
+    pub(crate) max_path_id_local: u32,
+    /// Highest path ID the peer lets us use.
+    pub(crate) max_path_id_peer: u32,
     write_level: usize,
     handshake_done: bool,
     confirmed: bool,
@@ -578,7 +601,7 @@ pub struct Connection {
     created: Instant,
     eliciting_since_activity: bool,
     idle: Duration,
-    close: Option<CloseReason>,
+    pub(crate) close: Option<CloseReason>,
     close_pending: bool,
     ku: KeyUpdate,
     zero_rtt: ZeroRtt,
@@ -758,6 +781,9 @@ impl Connection {
             hs_pn: [PnState::new(), PnState::new()],
             path0: Path::new(scid, dcid, recovery, mtu, cfg.ecn),
             peer: None,
+            multipath: false,
+            max_path_id_local: path_limit(&cfg).unwrap_or(0),
+            max_path_id_peer: 0,
             write_level: 0,
             handshake_done: false,
             confirmed: false,
@@ -914,6 +940,11 @@ impl Connection {
         self.peer.as_ref()?.max_datagram_frame_size.map(|v| v.get())
     }
 
+    /// Whether both sides offered multipath (RFC 10069) and the handshake is complete.
+    pub fn multipath_active(&self) -> bool {
+        self.multipath && self.handshake_done
+    }
+
     /// Whether the peer offered reliable stream reset (RESET_STREAM_AT).
     pub fn peer_reliable_reset(&self) -> bool {
         self.peer.as_ref().is_some_and(|p| p.reset_stream_at)
@@ -1029,9 +1060,29 @@ impl Connection {
     /// peer's own update. When the new generation authenticates, switch to it (RFC 9001 section
     /// 6.2: an update started by the peer is answered by updating our send keys too) and keep the
     /// old receive keys for packets still in flight.
-    fn open_other_phase(&mut self, pn: u64, pkt: &mut [u8], header_len: usize) -> Option<usize> {
-        if pn < self.ku.cur_first_pn {
-            return self.ku.prev_recv.as_ref()?.open(pn, pkt, header_len).ok();
+    fn open_other_phase(
+        &mut self,
+        now: Instant,
+        pn: u64,
+        pkt: &mut [u8],
+        header_len: usize,
+    ) -> Option<usize> {
+        let old = match self.path0.first_pn_in_gen {
+            Some((g, first)) if g == self.ku.updates => pn < first,
+            // Nothing of the current generation has come on this path: the packet is a late one
+            // of the previous generation for as long as that key is kept.
+            _ => self.ku.prev_until.is_some_and(|t| now < t),
+        };
+        if old {
+            if self.ku.prev_until.is_some_and(|t| now >= t) {
+                self.ku.prev_recv = None;
+            }
+            return self
+                .ku
+                .prev_recv
+                .as_ref()?
+                .open(0, pn, pkt, header_len)
+                .ok();
         }
         if !self.handshake_done || pkt.len() < header_len + crate::crypto::TAG_LEN {
             return None;
@@ -1040,7 +1091,7 @@ impl Connection {
             // The peer is answering our update: only the receive side changes.
             let n = {
                 let (header, rest) = pkt.split_at_mut(header_len);
-                k.decrypt_in_place(pn, header, rest).map(|p| p.len())
+                crate::crypto::open_tls(k.as_ref(), 0, pn, header, rest)
             };
             match n {
                 Ok(n) => (k, (None, n)),
@@ -1057,7 +1108,7 @@ impl Connection {
             let n = {
                 let next = self.ku.pending.as_ref()?;
                 let (header, rest) = pkt.split_at_mut(header_len);
-                next.remote.decrypt_in_place(pn, header, rest).ok()?.len()
+                crate::crypto::open_tls(next.remote.as_ref(), 0, pn, header, rest).ok()?
             };
             let next = self.ku.pending.take()?;
             (next.remote, (Some(next.local), n))
@@ -1070,20 +1121,32 @@ impl Connection {
         ));
         if let Some(local) = new_send {
             self.spaces[2].send.as_mut()?.packet = crate::crypto::PacketKey::Tls(local);
-            self.ku.send_phase = !self.ku.send_phase;
-            self.ku.sent_in_phase = 0;
+            self.on_send_key_changed();
         }
         self.ku.recv_phase = !self.ku.recv_phase;
         self.ku.failed_in_phase = 0;
         self.ku.updates += 1;
-        self.ku.cur_first_pn = pn;
+        self.path0.first_pn_in_gen = Some((self.ku.updates, pn));
+        if self.multipath {
+            self.ku.prev_until = Some(now + self.largest_pto() * 3);
+        }
         Some(plain_len)
     }
 
     /// Start a 1-RTT key update: send with the next generation's keys and flip the key phase
     /// bit. The peer follows when it sees the new phase. Returns false if one is already under
-    /// way or the handshake is not confirmed.
+    /// way or the handshake is not confirmed. With multipath also until three probe timeouts
+    /// after the peer acknowledged the last one (RFC 10069 section 2.5).
     pub fn initiate_key_update(&mut self) -> bool {
+        // No clock here; the last time we heard from the peer errs on the side of waiting.
+        self.start_key_update(self.last_activity)
+    }
+
+    fn start_key_update(&mut self, now: Instant) -> bool {
+        if self.multipath && self.ku.send_gen > 0 && self.ku.next_update_at.is_none_or(|t| now < t)
+        {
+            return false;
+        }
         if !self.confirmed
             || self.ku.own_recv.is_some()
             || self.ku.send_phase != self.ku.recv_phase
@@ -1098,9 +1161,20 @@ impl Connection {
         let next = secrets.next_packet_keys();
         send.packet = crate::crypto::PacketKey::Tls(next.local);
         self.ku.own_recv = Some(next.remote);
+        self.on_send_key_changed();
+        true
+    }
+
+    fn on_send_key_changed(&mut self) {
         self.ku.send_phase = !self.ku.send_phase;
         self.ku.sent_in_phase = 0;
-        true
+        self.ku.send_gen += 1;
+        self.ku.next_update_at = None;
+    }
+
+    /// The largest probe timeout of all paths.
+    fn largest_pto(&self) -> Duration {
+        self.path0.recovery.pto_duration()
     }
 
     /// Packets sent with the current key against what the cipher and our settings allow: start
@@ -1130,7 +1204,7 @@ impl Connection {
         }
         .min(cipher / 2);
         if sent >= soft {
-            self.initiate_key_update();
+            self.start_key_update(now);
         }
     }
 
@@ -1143,6 +1217,12 @@ impl Connection {
         peer_scid: ConnectionId,
     ) {
         let early = self.zero_rtt.rx;
+        if i == 2 && !early && !self.handshake_done {
+            // Overtook the end of the handshake (RFC 9001 section 5.7): the peer is not
+            // authenticated yet and its parameters are not in force. It resends what we drop.
+            self.stats.dropped_packets += 1;
+            return;
+        }
         let Some(keys) = (if early {
             self.zero_rtt.recv.as_ref()
         } else {
@@ -1165,9 +1245,9 @@ impl Connection {
         }
         let header_len = pn_offset + pn_len;
         let opened = if i == 2 && !early && (pkt[0] & 0x04 != 0) != self.ku.recv_phase {
-            self.open_other_phase(pn, pkt, header_len)
+            self.open_other_phase(now, pn, pkt, header_len)
         } else {
-            keys.open(pn, pkt, header_len).ok()
+            keys.open(0, pn, pkt, header_len).ok()
         };
         let Some(plain_len) = opened else {
             self.stats.dropped_packets += 1;
@@ -1189,6 +1269,14 @@ impl Connection {
             return;
         };
         // From here the packet is authentic.
+        if i == 2 && !early {
+            // The first packet of a generation another path brought in.
+            let current = (pkt[0] & 0x04 != 0) == self.ku.recv_phase;
+            let seen = matches!(self.path0.first_pn_in_gen, Some((g, _)) if g == self.ku.updates);
+            if current && !seen {
+                self.path0.first_pn_in_gen = Some((self.ku.updates, pn));
+            }
+        }
         if early {
             self.zero_rtt.received += 1;
         }
@@ -1288,6 +1376,69 @@ impl Connection {
         self.hs_pn.get_mut(i).unwrap_or(&mut self.path0.pn)
     }
 
+    /// An ACK for packets of level `i` (at level 2, of path 0).
+    fn on_ack_frame(&mut self, now: Instant, i: usize, a: AckFrame<'_>) -> Result<(), Fail> {
+        let mut ranges: Vec<(u64, u64)> = Vec::new();
+        for r in a.ranges() {
+            ranges.push(r.map_err(|_| (FRAME_ENCODING_ERROR, "bad ACK ranges"))?);
+        }
+        let largest = a.largest.get();
+        if largest >= self.pn(i).next_pn {
+            return Err((PROTOCOL_VIOLATION, "ACK of an unsent packet"));
+        }
+        if i == 2
+            && self
+                .path0
+                .skipped_pns
+                .iter()
+                .any(|k| ranges.iter().any(|&(lo, hi)| (lo..=hi).contains(k)))
+        {
+            return Err((PROTOCOL_VIOLATION, "ACK of a packet number never sent"));
+        }
+        let exp = self
+            .peer
+            .as_ref()
+            .map_or(3, |p| u32::from(p.effective_ack_delay_exponent()));
+        let delay = Duration::from_micros(
+            a.delay
+                .get()
+                .checked_shl(exp)
+                .unwrap_or(u64::MAX)
+                .min(1 << 40),
+        );
+        self.pn_mut(i).largest_acked =
+            Some(self.pn(i).largest_acked.map_or(largest, |l| l.max(largest)));
+        let ce_inc = i == 2 && self.ecn_counts_increased_ce(a.ecn);
+        self.path0
+            .recovery
+            .on_ack_received(RSpace::ALL[i], ranges, delay, ce_inc, now);
+        if i == 2 {
+            self.ecn_validate(a.ecn);
+            self.on_key_update_acked(now);
+        }
+        self.after_ack_or_loss();
+        Ok(())
+    }
+
+    /// Multipath: once a packet sent with the current key is acknowledged, the wait before the
+    /// next update begins.
+    fn on_key_update_acked(&mut self, now: Instant) {
+        if !self.multipath || self.ku.send_gen == 0 || self.ku.next_update_at.is_some() {
+            return;
+        }
+        if let Some((g, first)) = self.path0.first_tx_in_gen
+            && g == self.ku.send_gen
+            && self
+                .path0
+                .recovery
+                .acked()
+                .iter()
+                .any(|p| p.cookie == 2 && p.pn >= first)
+        {
+            self.ku.next_update_at = Some(now + self.largest_pto() * 3);
+        }
+    }
+
     fn handle_frame(&mut self, now: Instant, i: usize, frame: Frame<'_>) -> Result<(), Fail> {
         // Only a few frame types may appear in Initial and Handshake packets.
         if i < 2
@@ -1303,7 +1454,12 @@ impl Connection {
             return Err((PROTOCOL_VIOLATION, "frame not allowed in this packet type"));
         }
         if frame.is_multipath() {
-            return Err((PROTOCOL_VIOLATION, "multipath was not negotiated"));
+            if !self.multipath {
+                return Err((PROTOCOL_VIOLATION, "multipath was not negotiated"));
+            }
+            if self.zero_rtt.rx {
+                return Err((PROTOCOL_VIOLATION, "frame not allowed in 0-RTT"));
+            }
         }
         if self.zero_rtt.rx
             && matches!(
@@ -1320,46 +1476,14 @@ impl Connection {
         }
         match frame {
             Frame::Padding(_) | Frame::Ping => {}
-            Frame::Ack(a) => {
-                let mut ranges: Vec<(u64, u64)> = Vec::new();
-                for r in a.ranges() {
-                    ranges.push(r.map_err(|_| (FRAME_ENCODING_ERROR, "bad ACK ranges"))?);
+            Frame::Ack(a) => self.on_ack_frame(now, i, a)?,
+            Frame::PathAck { path_id, ack } => match path_id.get() {
+                0 => self.on_ack_frame(now, i, ack)?,
+                n if n > u64::from(self.max_path_id_local) => {
+                    return Err((PROTOCOL_VIOLATION, "path ID above the limit"));
                 }
-                let largest = a.largest.get();
-                if largest >= self.pn(i).next_pn {
-                    return Err((PROTOCOL_VIOLATION, "ACK of an unsent packet"));
-                }
-                if i == 2
-                    && self
-                        .path0
-                        .skipped_pns
-                        .iter()
-                        .any(|k| ranges.iter().any(|&(lo, hi)| (lo..=hi).contains(k)))
-                {
-                    return Err((PROTOCOL_VIOLATION, "ACK of a packet number never sent"));
-                }
-                let exp = self
-                    .peer
-                    .as_ref()
-                    .map_or(3, |p| u32::from(p.effective_ack_delay_exponent()));
-                let delay = Duration::from_micros(
-                    a.delay
-                        .get()
-                        .checked_shl(exp)
-                        .unwrap_or(u64::MAX)
-                        .min(1 << 40),
-                );
-                self.pn_mut(i).largest_acked =
-                    Some(self.pn(i).largest_acked.map_or(largest, |l| l.max(largest)));
-                let ce_inc = i == 2 && self.ecn_counts_increased_ce(a.ecn);
-                self.path0
-                    .recovery
-                    .on_ack_received(RSpace::ALL[i], ranges, delay, ce_inc, now);
-                if i == 2 {
-                    self.ecn_validate(a.ecn);
-                }
-                self.after_ack_or_loss();
-            }
+                _ => {} // no such path (any more)
+            },
             Frame::Crypto { offset, data } => {
                 let sp = &mut self.spaces[i];
                 if offset.get() + data.len() as u64
@@ -1864,8 +1988,8 @@ impl Connection {
         {
             match TransportParams::parse(raw) {
                 Ok(p) => {
-                    if let Err(why) = self.validate_peer_params(&p) {
-                        self.close_with(now, TRANSPORT_PARAMETER_ERROR, false, why.to_string());
+                    if let Err((code, why)) = self.validate_peer_params(&p) {
+                        self.close_with(now, code, false, why.to_string());
                         return;
                     }
                     self.zero_rtt.early_params = false;
@@ -1881,19 +2005,29 @@ impl Connection {
         }
     }
 
-    fn validate_peer_params(&self, p: &TransportParams) -> Result<(), &'static str> {
+    pub(crate) fn validate_peer_params(&self, p: &TransportParams) -> Result<(), Fail> {
+        let bad = |why| Err((TRANSPORT_PARAMETER_ERROR, why));
+        if p.initial_max_path_id.is_some()
+            && path_limit(&self.cfg).is_some()
+            && self.path0.dcid.is_empty()
+        {
+            return Err((
+                PROTOCOL_VIOLATION,
+                "multipath with a zero-length connection ID",
+            ));
+        }
         if p.initial_source_connection_id != Some(self.path0.dcid) {
-            return Err("initial_source_connection_id mismatch");
+            return bad("initial_source_connection_id mismatch");
         }
         if self.side == Side::Server && p.preferred_address.is_some() {
-            return Err("preferred_address from a client");
+            return bad("preferred_address from a client");
         }
         if self.side == Side::Client {
             if p.original_destination_connection_id != Some(self.orig_odcid) {
-                return Err("original_destination_connection_id mismatch");
+                return bad("original_destination_connection_id mismatch");
             }
             if p.retry_source_connection_id != self.retry_scid {
-                return Err("retry_source_connection_id mismatch");
+                return bad("retry_source_connection_id mismatch");
             }
         }
         Ok(())
@@ -1955,6 +2089,14 @@ impl Connection {
         let peer_mtu = p.effective_max_udp_payload_size().min(usize::MAX as u64) as usize;
         self.path0.mtu = self.path0.mtu.min(peer_mtu).max(MIN_INITIAL.min(peer_mtu));
         self.path0.mtu_search.hi = self.cfg.max_mtu.min(peer_mtu);
+        // Remembered parameters say nothing about multipath (RFC 10069 section 2.1).
+        if !self.zero_rtt.early_params
+            && path_limit(&self.cfg).is_some()
+            && let Some(n) = p.initial_max_path_id
+        {
+            self.multipath = true;
+            self.max_path_id_peer = u32::try_from(n.get()).unwrap_or(u32::MAX);
+        }
         self.peer = Some(p);
     }
 
@@ -3053,7 +3195,7 @@ impl Connection {
         };
         let keys = self.zero_rtt.send.as_ref()?;
         let total = keys
-            .seal(pn, &mut buf[..limit], header_len, payload_len)
+            .seal(0, pn, &mut buf[..limit], header_len, payload_len)
             .ok()?;
         keys.protect_header(&mut buf[..total], pn_offset).ok()?;
         self.path0.pn.next_pn += 1;
@@ -3488,11 +3630,14 @@ impl Connection {
             (header_len, payload_len, layout.pn_offset, eliciting, padded)
         };
         let keys = self.spaces[i].send.as_ref()?;
-        let total = keys.seal(pn, buf, header_len, payload_len).ok()?;
+        let total = keys.seal(0, pn, buf, header_len, payload_len).ok()?;
         keys.protect_header(&mut buf[..total], pn_offset).ok()?;
         self.pn_mut(i).next_pn += 1;
         if i == 2 {
             self.ku.sent_in_phase += 1;
+            if !matches!(self.path0.first_tx_in_gen, Some((g, _)) if g == self.ku.send_gen) {
+                self.path0.first_tx_in_gen = Some((self.ku.send_gen, pn));
+            }
         }
         self.stats.packets_sent += 1;
         let in_flight = eliciting || padded;
@@ -3686,6 +3831,7 @@ impl Connection {
         if !self.pn(i).recv_pns.is_empty()
             && (self.pn(i).ack_due(now) || self.pn(i).ack_eliciting_unacked > 0)
         {
+            let path_ack = i == 2 && self.multipath_active();
             let sp = self.pn_mut(i);
             let counts = if sp.ecn_in.iter().any(|&n| n > 0) {
                 let v = |n: u64| VarInt::new(n).unwrap_or(VarInt::ZERO);
@@ -3707,7 +3853,12 @@ impl Connection {
             while n > 0 {
                 let mut tw = Writer::new(&mut tmp);
                 let it = ranges.iter().rev().take(n).map(|&(s, e)| (s, e - 1));
-                if write_ack(&mut tw, delay, it, counts).is_ok() {
+                let wrote = if path_ack {
+                    write_path_ack(&mut tw, 0, delay, it, counts)
+                } else {
+                    write_ack(&mut tw, delay, it, counts)
+                };
+                if wrote.is_ok() {
                     len = Some(tw.position());
                     break;
                 }
@@ -3986,6 +4137,12 @@ pub struct ServerOrigin {
     pub address_validated: bool,
 }
 
+/// The highest path ID a configuration allows at the start, or `None` if it does not offer
+/// multipath.
+fn path_limit(cfg: &Config) -> Option<u32> {
+    (cfg.max_paths > 1).then(|| cfg.max_paths.min(MAX_PATHS) - 1)
+}
+
 fn encode_params(
     cfg: &Config,
     side: Side,
@@ -4008,6 +4165,7 @@ fn encode_params(
         c.active_connection_id_limit = v(cfg.active_cid_limit.max(2));
         c.max_datagram_frame_size = cfg.max_datagram_frame_size.and_then(v);
         c.reset_stream_at = cfg.reliable_reset;
+        c.initial_max_path_id = path_limit(cfg).map(VarInt::from_u32);
         c
     };
     if side == Side::Server {
