@@ -6,7 +6,7 @@ The multipath work on top of 0.5.1, release builds, the usual host (i7-9700, 8 c
 
 ### How long the data stands still
 
-`tools/multipath-netns.sh`: client and server in two network namespaces joined by two virtual links, each with 25 ms of delay each way (50 ms round trip) and no other impairment. The first link fails in the middle of a transfer and comes back about 3 s later. The number is the longest time in which the client received nothing. Ten runs, all passing: no data lost, and the traffic went back to the first link every time.
+`tools/multipath-netns.sh`: client and server in two network namespaces joined by two virtual links, each with 25 ms of delay each way (50 ms round trip) and no other impairment. The first link fails in the middle of a transfer and comes back about 3 s later. The number is the longest time in which the client received nothing. Ten runs, all passing: no data lost, and the traffic went back to the first link every time. Five more runs with the code of 0.6.0 passed too, with 110 to 175 ms.
 
 | Failure | Traffic | Median | Range |
 |---|---|---|---|
@@ -21,19 +21,21 @@ With picoquic on one side, over the same links: our client against its server lo
 
 ### What it costs a connection with one path
 
-`tools/perf-ab.sh compare`, `main` at 4c6b7a0 against this work with multipath off, medians of 7 runs, loopback:
+`tools/perf-ab.sh compare`, `main` at 4c6b7a0 (0.5.1) against 0.6.0 with multipath off, medians of 7 runs, loopback:
 
 | Measure | Before | After | Change |
 |---|---|---|---|
-| Bulk, server CPU s per GB | 0.685 | 0.709 | +3.5% |
-| Small requests, server CPU us each | 9.309 | 9.669 | +3.9% |
-| One connection down, Mbit/s | 14,002 | 13,350 | -4.7% |
-| One connection up, Mbit/s | 13,742 | 13,194 | -4.0% |
-| Handshake, us | 267.6 | 271.1 | +1.3% |
-| Idle connection, bytes | 19,394 | 19,439 | +0.2% |
-| `libquicst.so`, bytes | 6,020,512 | 6,213,152 | +3.2% |
+| Bulk, server CPU s per GB | 0.691 | 0.721 | +4.3% |
+| Small requests, server CPU us each | 9.312 | 9.758 | +4.8% |
+| One connection down, Mbit/s | 13,874 | 13,108 | -5.5% (over the limit) |
+| One connection up, Mbit/s | 13,749 | 13,081 | -4.9% |
+| Handshake, us | 267.7 | 269.5 | +0.7% |
+| Idle connection, bytes | 19,406 | 19,484 | +0.4% |
+| `libquicst.so`, bytes | 6,020,512 | 6,214,600 | +3.2% |
 
-All within the 5% gate, but the CPU and throughput cost is real: earlier comparisons during this work gave the same 3 to 5%. The state of a path adds about 850 bytes to a connection. Releasing the handshake buffers once the handshake is confirmed, part of the same work, makes up for it.
+The gate allows 5%, and one connection down fails it. A second comparison of the transfers alone, 20 rounds with the builds in rotating order, puts the cost at 6.1% down and 4.7% up, each within about 0.6 points; a second copy of the old build came within 0.5% of the first. Nearly all of it is the multipath work: the build before the last stream fixes was 5.4% and 3.9% slower. Where the time goes was not traced. At these speeds the CPU is the limit; a slower network link should not show it.
+
+The state of a path adds about 850 bytes to a connection. Releasing the handshake buffers once the handshake is confirmed, part of the same work, makes up for it.
 
 ### Interop
 
