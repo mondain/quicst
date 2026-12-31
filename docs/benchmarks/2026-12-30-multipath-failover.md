@@ -33,7 +33,21 @@ With picoquic on one side, over the same links: our client against its server lo
 | Idle connection, bytes | 19,406 | 19,484 | +0.4% |
 | `libquicst.so`, bytes | 6,020,512 | 6,214,600 | +3.2% |
 
-The gate allows 5%, and one connection down fails it. A second comparison of the transfers alone, 20 rounds with the builds in rotating order, puts the cost at 6.1% down and 4.7% up, each within about 0.6 points; a second copy of the old build came within 0.5% of the first. Nearly all of it is the multipath work: the build before the last stream fixes was 5.4% and 3.9% slower. Where the time goes was not traced. At these speeds the CPU is the limit; a slower network link should not show it.
+The gate allows 5%, and one connection down fails it. A second comparison of the transfers alone, 20 rounds with the builds in rotating order, puts the cost at 6.1% down and 4.7% up, each within about 0.6 points; a second copy of the old build came within 0.5% of the first. Nearly all of it is the multipath work: the build before the last stream fixes was 5.4% and 3.9% slower. At these speeds the CPU is the limit; a slower network link should not show it.
+
+**After 0.6.0** most of it is gone. The same comparison of 0.5.1 with the next version (1eef66c):
+
+| Measure | 0.5.1 | After | Change |
+|---|---|---|---|
+| Bulk, server CPU s per GB | 0.691 | 0.703 | +1.7% |
+| Small requests, server CPU us each | 9.383 | 9.549 | +1.8% |
+| One connection down, Mbit/s | 13,909 | 13,762 | -1.1% |
+| One connection up, Mbit/s | 13,610 | 13,362 | -1.8% |
+| Handshake, us | 266.9 | 270.3 | +1.3% |
+| Idle connection, bytes | 19,394 | 19,435 | +0.2% |
+| `libquicst.so`, bytes | 6,020,512 | 6,233,200 | +3.5% |
+
+Building each commit of the multipath work and counting the server's instructions with `perf stat` put the whole cost on the one that lets a connection have more than one path (4de7e54): the functions that run for every packet looked up their path by number, some of them many times, and asked each time whether it was the first. They are now compiled separately for the first path. The rest of the gain is older: three temporary lists for each packet sent, nearly always empty.
 
 The state of a path adds about 850 bytes to a connection. Releasing the handshake buffers once the handshake is confirmed, part of the same work, makes up for it.
 
