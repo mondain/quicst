@@ -1,8 +1,8 @@
 quicst changelog
 ================
 
-Unreleased
-----------
+0.6.1 (2026-12-30)
+------------------
 
 Changed
   - Connections with one path get back most of what 0.6.0 cost them. Against 0.5.1, server CPU is
