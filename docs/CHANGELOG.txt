@@ -1,8 +1,8 @@
 quicst changelog
 ================
 
-Unreleased
-----------
+0.6.0 (2026-12-30)
+------------------
 
 Added
   - Multipath QUIC (RFC 10069) for failover: a connection keeps other network paths open and moves
