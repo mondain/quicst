@@ -4531,24 +4531,20 @@ impl Connection {
             recs.push(Rec::MaxData);
             eliciting = true;
         }
-        let ids: Vec<u64> = self.pending.max_stream_data.iter().copied().collect();
-        for id in ids {
-            if room(w) < 17 {
-                break;
-            }
+        while room(w) >= 17
+            && let Some(id) = self.pending.max_stream_data.pop_first()
+        {
             let Some(max) = self
                 .streams
                 .get(&id)
                 .and_then(|s| s.recv.as_ref())
                 .map(|r| r.max)
             else {
-                self.pending.max_stream_data.remove(&id);
                 continue;
             };
             let _ = w.u8(0x11);
             let _ = w.varint_u64(id);
             let _ = w.varint_u64(max);
-            self.pending.max_stream_data.remove(&id);
             recs.push(Rec::MaxStreamData(id));
             eliciting = true;
         }
@@ -4569,12 +4565,9 @@ impl Connection {
                 eliciting = true;
             }
         }
-        let resets: Vec<u64> = self.pending.resets.iter().copied().collect();
-        for id in resets {
-            if room(w) < 25 {
-                break;
-            }
-            self.pending.resets.remove(&id);
+        while room(w) >= 25
+            && let Some(id) = self.pending.resets.pop_first()
+        {
             let Some(h) = self.streams.get_mut(&id).and_then(|s| s.send.as_mut()) else {
                 continue;
             };
@@ -4596,12 +4589,9 @@ impl Connection {
                 eliciting = true;
             }
         }
-        let stops: Vec<u64> = self.pending.stop_sendings.iter().copied().collect();
-        for id in stops {
-            if room(w) < 17 {
-                break;
-            }
-            self.pending.stop_sendings.remove(&id);
+        while room(w) >= 17
+            && let Some(id) = self.pending.stop_sendings.pop_first()
+        {
             if let Some(code) = self
                 .streams
                 .get(&id)
