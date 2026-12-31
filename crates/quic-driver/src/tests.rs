@@ -157,7 +157,8 @@ struct TwoSockets {
 }
 
 impl TwoSockets {
-    fn new(standby: bool) -> Self {
+    /// With one socket so far, and nothing sent yet.
+    fn connecting() -> Self {
         let mut cfg = Config::default();
         cfg.max_paths = 2;
         let (sep, mut cep, tls) = endpoints_with(cfg);
@@ -166,14 +167,19 @@ impl TwoSockets {
         let name = ServerName::try_from("localhost").unwrap();
         let to = s.local_addr().unwrap();
         let h = cep.connect(c.now(), to, tls, name).unwrap();
-        let mut t = Self {
+        Self {
             c,
             s,
             cep,
             sep,
             h,
             got: 0,
-        };
+        }
+    }
+
+    fn new(standby: bool) -> Self {
+        let mut t = Self::connecting();
+        let h = t.h;
         let second = "127.0.0.2:0".parse().unwrap();
         let local = t.c.add_path_socket(second, None).unwrap();
         for _ in 0..200 {
@@ -316,4 +322,36 @@ fn a_socket_full_for_a_moment_keeps_its_path() {
         assert_eq!(t.conn().selected_path(), 0);
         assert_eq!(t.conn().paths()[0].packets_lost, 0);
     }
+}
+
+/// A second socket may be added while bursts wait for room in the first. They hold their place in
+/// its transmit buffer.
+#[cfg(target_os = "linux")]
+#[test]
+fn adding_a_socket_keeps_what_the_first_still_holds() {
+    let mut t = TwoSockets::connecting();
+    for _ in 0..100 {
+        t.turn().unwrap();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let id = t.conn().open_stream(Dir::Uni).unwrap();
+    let data = vec![7; 5_000_000];
+    let (mut sent, mut added) = (0, false);
+    let end = Wall::now() + Duration::from_secs(10);
+    while t.got < data.len() {
+        assert!(Wall::now() < end, "stalled at {}", t.got);
+        sent += t.conn().stream_write(id, &data[sent..]).unwrap();
+        if t.got > data.len() / 2 && !added {
+            t.c.links[0].refuse_sends = true;
+            t.turn().unwrap();
+            assert!(!t.c.links[0].pend.is_empty());
+            let second = "127.0.0.2:0".parse().unwrap();
+            t.c.add_path_socket(second, None).unwrap();
+            t.turn().unwrap();
+            t.c.links[0].refuse_sends = false;
+            added = true;
+        }
+        t.turn().unwrap();
+    }
+    assert_eq!(t.conn().paths()[0].packets_lost, 0);
 }

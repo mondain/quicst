@@ -35,6 +35,8 @@ impl Socket {
             "binding to an interface is Linux only",
         ))
     }
+    /// Waits on none of the sockets in particular: [`Self::wait`] sleeps for a millisecond at most
+    /// and says "maybe", and the caller then tries every socket.
     pub fn wait_any(
         socks: &[&Self],
         writable: &[bool],

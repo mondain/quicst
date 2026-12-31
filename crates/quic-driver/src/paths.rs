@@ -213,7 +213,13 @@ impl Driver {
             return Err(io::ErrorKind::AddrInUse.into());
         }
         self.links.push(link);
-        self.several = true;
+        if !self.several {
+            // With one socket `off` was not kept. What still waits for room must not be
+            // written over.
+            let first = &mut self.links[0];
+            first.off = first.pend.iter().map(|p| p.end).max().unwrap_or(0);
+            self.several = true;
+        }
         Ok(local)
     }
 
