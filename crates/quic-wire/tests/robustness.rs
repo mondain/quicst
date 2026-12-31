@@ -30,7 +30,7 @@ fn walk_frames(buf: &[u8]) {
         let before = r.position();
         match Frame::parse(&mut r) {
             Ok(f) => {
-                if let Frame::Ack(a) = &f {
+                if let Frame::Ack(a) | Frame::PathAck { ack: a, .. } = &f {
                     for _ in a.ranges().take(4096) {}
                 }
                 let mut out = vec![0u8; 4096];
@@ -68,6 +68,7 @@ fn frame_type_prefixed_random_payloads_reach_every_frame_parser() {
     let mut rng = Rng(0xD1B5_4A32_D192_ED03);
     let types: Vec<u64> = (0u64..=0x40)
         .chain([0x30, 0x31, 0x1e, 0x1f, 0xaf, 0x2f00])
+        .chain(0x3e75..=0x3e7d)
         .collect();
     for _ in 0..ITER / 4 {
         for &t in &types {

@@ -20,6 +20,7 @@ const ACTIVE_CONNECTION_ID_LIMIT: u64 = 0x0e;
 const INITIAL_SOURCE_CONNECTION_ID: u64 = 0x0f;
 const RETRY_SOURCE_CONNECTION_ID: u64 = 0x10;
 const MAX_DATAGRAM_FRAME_SIZE: u64 = 0x20;
+const INITIAL_MAX_PATH_ID: u64 = 0x3e;
 /// draft-ietf-quic-reliable-stream-reset: the sender understands RESET_STREAM_AT. The id from
 /// -09 on, and the one -07 used; deployed peers send either, so we send both and accept either.
 const RESET_STREAM_AT: u64 = 0x1d;
@@ -85,7 +86,13 @@ pub struct TransportParams {
     pub max_datagram_frame_size: Option<VarInt>,
     /// The sender accepts RESET_STREAM_AT frames (reliable stream reset).
     pub reset_stream_at: bool,
+    /// Multipath support: the highest path ID the sender accepts to begin with, at most
+    /// [`MAX_PATH_ID`] (RFC 10069).
+    pub initial_max_path_id: Option<VarInt>,
 }
+
+/// Largest path ID there can be: 32 bits of it go into the packet nonce (RFC 10069 section 2.4).
+pub const MAX_PATH_ID: u64 = (1 << 32) - 1;
 
 impl TransportParams {
     /// Effective max UDP payload size (default 65527).
@@ -182,6 +189,13 @@ impl TransportParams {
                     }
                     p.reset_stream_at = true;
                 }
+                INITIAL_MAX_PATH_ID => {
+                    let n = whole(&mut v)?;
+                    if n.get() > MAX_PATH_ID {
+                        return Err(Error::Invalid("initial_max_path_id above 2^32 - 1"));
+                    }
+                    p.initial_max_path_id = Some(n);
+                }
                 _ => {} // unknown and reserved (grease) parameters are ignored
             }
         }
@@ -254,6 +268,7 @@ impl TransportParams {
             raw(w, RESET_STREAM_AT, &[])?;
             raw(w, RESET_STREAM_AT_DRAFT07, &[])?;
         }
+        int(w, INITIAL_MAX_PATH_ID, self.initial_max_path_id)?;
         Ok(())
     }
 }
@@ -321,7 +336,7 @@ fn preferred(value: &[u8]) -> Result<PreferredAddress> {
     })
 }
 
-/// Duplicate detection for the parameters we know, without allocation. Unknown ids are
+/// Duplicate detection for the parameters we know, without allocation. Ids of 64 and up are
 /// tracked in a small fixed table; a peer sending more distinct unknown ids than fit is
 /// still checked for duplicates among the first ones, which is all RFC 9000 asks of known
 /// parameters.
@@ -334,7 +349,7 @@ struct SeenSet {
 
 impl SeenSet {
     fn insert(&mut self, id: u64) -> bool {
-        if id <= 0x20 {
+        if id < u64::from(u64::BITS) {
             let bit = 1u64 << id;
             let fresh = self.known & bit == 0;
             self.known |= bit;
@@ -390,6 +405,7 @@ mod tests {
             retry_source_connection_id: Some(ConnectionId::new(&[0xcc; 4]).unwrap()),
             max_datagram_frame_size: Some(v(65_535)),
             reset_stream_at: true,
+            initial_max_path_id: Some(v(3)),
         }
     }
 
@@ -516,5 +532,31 @@ mod tests {
             }
             let _ = TransportParams::parse(&buf[..(x % 64) as usize]);
         }
+    }
+
+    /// RFC 10069 section 2.1.
+    #[test]
+    fn initial_max_path_id_is_bounded() {
+        let parse = |value: &[u8]| {
+            let mut b = std::vec![0x3e, value.len() as u8];
+            b.extend(value);
+            TransportParams::parse(&b).map(|p| p.initial_max_path_id)
+        };
+        assert_eq!(
+            TransportParams::parse(&[]).unwrap().initial_max_path_id,
+            None
+        );
+        assert_eq!(parse(&[0]).unwrap(), Some(v(0)));
+        assert_eq!(
+            parse(&[0xc0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff]).unwrap(),
+            Some(v(crate::MAX_PATH_ID))
+        );
+        assert!(parse(&[0xc0, 0, 0, 1, 0, 0, 0, 0]).is_err(), "2^32");
+        assert!(parse(&[1, 1]).is_err(), "trailing bytes");
+        assert!(parse(&[]).is_err(), "no value");
+        // Sent twice, behind enough unknown parameters to fill the table of those.
+        let mut b: Vec<u8> = (0..10u8).flat_map(|i| [0x40, 0x50 + i, 0]).collect();
+        b.extend([0x3e, 1, 1, 0x3e, 1, 1]);
+        assert!(TransportParams::parse(&b).is_err(), "duplicate");
     }
 }
