@@ -20,6 +20,7 @@ mod multipath_tests;
 mod connection;
 mod crypto;
 mod endpoint;
+mod failover;
 mod path;
 mod provider;
 mod ranges;
@@ -29,7 +30,7 @@ mod tls;
 
 pub use connection::{
     AcceptError, CloseReason, Config, Connection, DEFAULT_STREAM_PRIORITY, Dir, EcnStatus, Event,
-    PathError, PathState, ServerOrigin, Side, Stats, StreamError, ecn,
+    PathError, PathInfo, PathState, ServerOrigin, Side, Stats, StreamError, ecn,
 };
 pub use endpoint::{Endpoint, Handle};
 pub use provider::default_provider;

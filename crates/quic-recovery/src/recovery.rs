@@ -67,6 +67,8 @@ pub struct Recovery<C: Controller> {
     acked: Vec<SentPacket>,
     lost: Vec<SentPacket>,
     timer: Option<Instant>,
+    /// When an ACK last acknowledged something new.
+    last_progress: Option<Instant>,
 }
 
 impl<C: Controller> Recovery<C> {
@@ -85,6 +87,7 @@ impl<C: Controller> Recovery<C> {
             acked: Vec::new(),
             lost: Vec::new(),
             timer: None,
+            last_progress: None,
             cfg,
         }
     }
@@ -121,6 +124,23 @@ impl<C: Controller> Recovery<C> {
     pub fn loss_detection_timer(&self) -> Option<Instant> {
         self.timer
     }
+    /// Since when 1-RTT packets have been waiting for an acknowledgement without any progress:
+    /// the last time something new was acknowledged, or the time the oldest ack-eliciting packet
+    /// still outstanding was sent if that is later. `None` with nothing outstanding. Unlike the
+    /// probe timer, sending more does not move it. Path MTU probes do not count: they may be too
+    /// large to arrive.
+    pub fn silence_since(&self) -> Option<Instant> {
+        let s = &self.spaces[Space::Application as usize];
+        if s.ack_eliciting_in_flight == 0 {
+            return None;
+        }
+        let oldest = (s.entries.iter())
+            .find(|e| e.state == State::Sent && e.pkt.ack_eliciting && !e.pkt.mtu_probe)?
+            .pkt
+            .time_sent;
+        Some(self.last_progress.map_or(oldest, |t| t.max(oldest)))
+    }
+
     /// Packets acknowledged by the last [`Self::on_ack_received`], newest first within each range.
     pub fn acked(&self) -> &[SentPacket] {
         &self.acked
@@ -328,6 +348,7 @@ impl<C: Controller> Recovery<C> {
         if self.acked.is_empty() {
             return;
         }
+        self.last_progress = Some(now);
         if space == Space::Handshake && !self.cfg.is_server {
             self.address_validated = true;
         }

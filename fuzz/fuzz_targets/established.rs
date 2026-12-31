@@ -241,6 +241,9 @@ fuzz_target!(|data: &[u8]| {
                 let id = u32::from(arg & 7);
                 let _ = pair.conn[side].set_path_backup(id, arg & 8 == 0);
                 let _ = pair.conn[side].ping_path(id);
+                if arg & 16 != 0 {
+                    let _ = pair.conn[side].path_down(pair.now, id);
+                }
                 pair.check_timers();
             }
             _ => while pair.conn[side].poll_event().is_some() {},

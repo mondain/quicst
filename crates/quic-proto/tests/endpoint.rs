@@ -204,3 +204,127 @@ fn resumed_sessions_use_fresh_transport_parameters() {
     }
     assert_eq!(established, 150);
 }
+
+/// Two endpoints and a client that can send from two addresses.
+struct TwoPaths {
+    client: Endpoint,
+    server: Endpoint,
+    h: quicst_proto::Handle,
+    now: Instant,
+    saddr: SocketAddr,
+    /// Give the client endpoint its local addresses.
+    tell_local: bool,
+    /// Sources of the datagrams the client sent.
+    sources: Vec<Option<SocketAddr>>,
+}
+
+const WIFI: &str = "10.0.0.1:5000";
+const CELL: &str = "10.0.1.1:5000";
+
+impl TwoPaths {
+    fn new(max_paths: u32, tell_local: bool) -> Self {
+        let (ctls, stls) = tls();
+        let mut cfg = Config::default();
+        cfg.max_paths = max_paths;
+        let mut client = Endpoint::new(cfg.clone(), None);
+        let now = Instant::from_micros(1_000_000);
+        let saddr = "10.9.0.1:443".parse().unwrap();
+        let name = ServerName::try_from("localhost").unwrap();
+        let h = client.connect(now, saddr, ctls, name).unwrap();
+        let mut r = Self {
+            client,
+            server: Endpoint::new(cfg, Some(stls)),
+            h,
+            now,
+            saddr,
+            tell_local,
+            sources: vec![],
+        };
+        r.run();
+        r
+    }
+
+    fn run(&mut self) {
+        let mut buf = vec![0u8; 2048];
+        for _ in 0..200 {
+            let mut idle = true;
+            while let Some((_, n)) = self.client.poll_transmit(self.now, &mut buf) {
+                let local = self.client.tx_local();
+                self.sources.push(local);
+                let from = local.unwrap_or(WIFI.parse().unwrap());
+                let to = Some(self.saddr);
+                (self.server).handle_datagram_on(self.now, to, from, 0, &mut buf[..n]);
+                idle = false;
+            }
+            while let Some((to, n)) = self.server.poll_transmit(self.now, &mut buf) {
+                assert_eq!(self.server.tx_local(), Some(self.saddr));
+                if self.tell_local {
+                    let (now, from) = (self.now, self.saddr);
+                    (self.client).handle_datagram_on(now, Some(to), from, 0, &mut buf[..n]);
+                } else {
+                    (self.client).handle_datagram(self.now, self.saddr, &mut buf[..n]);
+                }
+                idle = false;
+            }
+            if idle {
+                self.now = self.now + std::time::Duration::from_millis(30);
+                self.client.handle_timeout(self.now);
+                self.server.handle_timeout(self.now);
+            }
+        }
+    }
+
+    fn conn(&mut self) -> &mut quicst_proto::Connection {
+        self.client.connection(self.h).unwrap()
+    }
+}
+
+#[test]
+fn an_endpoint_says_which_address_to_send_from() {
+    let mut r = TwoPaths::new(2, true);
+    let now = r.now;
+    let cell: SocketAddr = CELL.parse().unwrap();
+    r.sources.clear();
+    r.conn().open_path(now, Some(cell), None, true).unwrap();
+    r.run();
+    let paths = r.conn().paths();
+    assert_eq!(paths[1].state, quicst_proto::PathState::Usable);
+    assert!(r.sources.contains(&Some(cell)));
+    let wifi: SocketAddr = WIFI.parse().unwrap();
+    assert!(r.sources.contains(&Some(wifi)));
+}
+
+#[test]
+fn existing_endpoint_calls_work_without_a_local_address() {
+    let mut r = TwoPaths::new(1, false);
+    assert!(r.sources.iter().all(Option::is_none));
+    let id = r.conn().open_stream(Dir::Uni).unwrap();
+    r.conn().stream_write(id, b"hello").unwrap();
+    r.conn().stream_finish(id).unwrap();
+    r.run();
+    let h = r.server.handles()[0];
+    let mut buf = [0u8; 16];
+    let got = r.server.connection(h).unwrap().stream_read(id, &mut buf);
+    assert_eq!(got.unwrap(), (5, true));
+}
+
+#[test]
+fn a_send_error_takes_down_only_the_path_it_happened_on() {
+    let (wifi, cell): (SocketAddr, SocketAddr) = (WIFI.parse().unwrap(), CELL.parse().unwrap());
+    let mut r = TwoPaths::new(2, true);
+    let (now, saddr) = (r.now, r.saddr);
+    assert!(
+        !r.client.path_send_failed(now, wifi, saddr),
+        "nowhere to go"
+    );
+    r.conn().open_path(now, Some(cell), None, true).unwrap();
+    r.run();
+    let now = r.now;
+    assert!(
+        !r.client
+            .path_send_failed(now, "10.0.9.9:1".parse().unwrap(), saddr)
+    );
+    assert_eq!(r.conn().selected_path(), 0);
+    assert!(r.client.path_send_failed(now, wifi, saddr));
+    assert_eq!(r.conn().selected_path(), 1);
+}

@@ -3,7 +3,7 @@
 mod multipath;
 
 use multipath::{Lifecycle, PendingPaths, ids_of};
-pub use multipath::{PathError, PathState};
+pub use multipath::{PathError, PathInfo, PathState};
 
 use crate::crypto::{DirKeys, TAG_LEN};
 use crate::path::{
@@ -142,12 +142,13 @@ pub struct Config {
     /// Server: most connections still handshaking before the endpoint answers every new Initial
     /// with a Retry, whether or not Retry is switched on.
     pub max_pending_handshakes: usize,
-    /// Unstable, not finished: network paths the connection may use at once (RFC 10069). 1 is off,
-    /// more than 8 counts as 8.
-    #[doc(hidden)]
+    /// Network paths the connection may use at once (RFC 10069), if the peer offers multipath
+    /// too. 1, the default, turns it off; more than 8 counts as 8. One path carries the data and
+    /// the others stand by: see [`Connection::open_path`].
     pub max_paths: u32,
-    /// Unstable, not finished: how often an unused path is pinged (zero: never).
-    #[doc(hidden)]
+    /// Client: ping a path that is standing by after this long without hearing from it, which
+    /// keeps NAT bindings alive and finds a dead standby before it is needed (zero: never). The
+    /// pings stop when the connection itself has carried nothing for the idle timeout.
     pub path_keep_alive: Duration,
 }
 
@@ -222,8 +223,12 @@ pub enum Event {
     StreamDrained(u64),
     /// A datagram arrived; fetch it with `recv_datagram`.
     DatagramReceived,
-    /// The path with this ID was validated and can carry data (RFC 10069).
+    /// The path with this ID was validated and can carry data (RFC 10069), or works again after
+    /// it failed.
     PathUsable(u32),
+    /// The path with this ID stopped delivering. Traffic moves to another one, and back when this
+    /// one works again if it is preferred.
+    PathFailed(u32),
     /// The path with this ID is no longer used: either side abandoned it, giving this error
     /// code, or it could not be validated.
     PathClosed(u32, u64),
@@ -532,6 +537,9 @@ pub struct Stats {
     pub key_updates: u64,
     /// Times the datagram size fell back to the minimum after repeated probe timeouts.
     pub pmtu_black_holes: u64,
+    /// Queued datagrams dropped because the path in use no longer takes their size: it changed, or
+    /// its MTU shrank.
+    pub datagrams_too_large: u64,
 }
 
 /// A QUIC connection. Feed it datagrams and time; collect datagrams and events.
@@ -626,6 +634,10 @@ pub struct Connection {
     datagrams_out_bytes: usize,
     // timers and close
     pub(crate) last_activity: Instant,
+    /// Last time stream data, a datagram or a keep-alive went either way.
+    last_use: Instant,
+    /// One of those is in the packet being built or read.
+    in_use: bool,
     /// When the connection was created, for the handshake deadline.
     created: Instant,
     eliciting_since_activity: bool,
@@ -865,6 +877,8 @@ impl Connection {
             datagrams_out: VecDeque::new(),
             datagrams_out_bytes: 0,
             last_activity: now,
+            last_use: now,
+            in_use: false,
             created: now,
             eliciting_since_activity: false,
             idle: cfg.max_idle_timeout,
@@ -1263,6 +1277,9 @@ impl Connection {
 
     /// The largest probe timeout of the open paths, or of the last one that was open.
     pub(crate) fn largest_pto(&self) -> Duration {
+        if !self.paths.several() {
+            return self.paths[0].recovery.pto_duration();
+        }
         self.paths
             .slots()
             .filter(|&s| self.paths[s].closing.is_none())
@@ -1377,6 +1394,7 @@ impl Connection {
             self.zero_rtt.received += 1;
         }
         self.last_activity = now;
+        self.paths[pi].quiet_since = now;
         self.eliciting_since_activity = false;
         if self.side == Side::Client && !self.peer_cid_set && i < 2 {
             self.paths[pi].ids.dcid = peer_scid;
@@ -1418,6 +1436,13 @@ impl Connection {
                 }
             };
             eliciting |= frame.is_ack_eliciting();
+            self.in_use |= match frame {
+                Frame::Stream(_) | Frame::Datagram(_) => true,
+                // On the path in use this is the peer's keep-alive. Elsewhere it only asks
+                // whether the path works.
+                Frame::Ping => pi == self.main,
+                _ => false,
+            };
             non_probing |= !matches!(
                 frame,
                 Frame::Padding(_)
@@ -1453,7 +1478,13 @@ impl Connection {
                 self.on_path_change(pi, now, from, data_len);
             }
         }
+        if std::mem::take(&mut self.in_use) {
+            self.last_use = now;
+        }
         self.register_received(pi, i, pn, eliciting, now);
+        if i == 2 && eliciting && self.paths.several() {
+            self.note_arrival(pi);
+        }
         if let Some((code, why)) = failure {
             self.close_with(now, code, false, why.to_string());
         }
@@ -1477,11 +1508,82 @@ impl Connection {
             .register(pn, eliciting, ecn_bits, i < 2, now);
     }
 
+    /// The frames of RFC 10069. Out of line to keep the loop over other frames small.
+    #[inline(never)]
+    fn on_multipath_frame(
+        &mut self,
+        pi: usize,
+        now: Instant,
+        i: usize,
+        frame: Frame<'_>,
+    ) -> Result<(), Fail> {
+        if !self.multipath {
+            return Err((PROTOCOL_VIOLATION, "multipath was not negotiated"));
+        }
+        if self.zero_rtt.rx {
+            return Err((PROTOCOL_VIOLATION, "frame not allowed in 0-RTT"));
+        }
+        match frame {
+            Frame::PathAck { path_id, ack } => {
+                let id = self.checked_path(path_id)?;
+                if let Some(slot) = self.paths.find(id) {
+                    self.on_ack_frame(slot, pi, now, i, ack)?;
+                }
+            }
+            Frame::PathAbandon {
+                path_id,
+                error_code,
+            } => {
+                let id = self.checked_path(path_id)?;
+                self.on_path_abandon(now, id, error_code.get());
+            }
+            Frame::PathStatusBackup { path_id, sequence } => {
+                let id = self.checked_path(path_id)?;
+                self.on_path_status(id, sequence.get(), true);
+            }
+            Frame::PathStatusAvailable { path_id, sequence } => {
+                let id = self.checked_path(path_id)?;
+                self.on_path_status(id, sequence.get(), false);
+            }
+            Frame::PathNewConnectionId {
+                path_id,
+                sequence,
+                retire_prior_to,
+                cid,
+                reset_token,
+            } => {
+                let id = self.checked_path(path_id)?;
+                let (seq, prior) = (sequence.get(), retire_prior_to.get());
+                self.on_new_connection_id(id, seq, prior, cid, reset_token)?;
+            }
+            Frame::PathRetireConnectionId { path_id, sequence } => {
+                let id = self.checked_path(path_id)?;
+                self.on_retire_connection_id(id, sequence.get())?;
+            }
+            Frame::MaxPathId(max) => self.on_max_path_id(max.get())?,
+            // MAX_PATH_ID is repeated until it arrives, so there is nothing to do.
+            Frame::PathsBlocked(max) => {
+                self.checked_path(max)?;
+            }
+            Frame::PathCidsBlocked {
+                path_id,
+                next_sequence,
+            } => {
+                let id = self.checked_path(path_id)?;
+                self.on_path_cids_blocked(id, next_sequence.get())?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     /// Packet number state of encryption level `i`.
+    #[inline]
     fn pn(&self, pi: usize, i: usize) -> &PnState {
         self.hs_pn.get(i).unwrap_or(&self.paths[pi].pn)
     }
 
+    #[inline]
     fn pn_mut(&mut self, pi: usize, i: usize) -> &mut PnState {
         self.hs_pn.get_mut(i).unwrap_or(&mut self.paths[pi].pn)
     }
@@ -1536,6 +1638,9 @@ impl Connection {
         if i == 2 {
             self.ecn_validate(pi, a.ecn);
             self.on_key_update_acked(pi, now);
+            if pi == via {
+                self.on_path_answer(pi, now, largest);
+            }
         }
         self.after_ack_or_loss(pi);
         Ok(())
@@ -1580,12 +1685,7 @@ impl Connection {
             return Err((PROTOCOL_VIOLATION, "frame not allowed in this packet type"));
         }
         if frame.is_multipath() {
-            if !self.multipath {
-                return Err((PROTOCOL_VIOLATION, "multipath was not negotiated"));
-            }
-            if self.zero_rtt.rx {
-                return Err((PROTOCOL_VIOLATION, "frame not allowed in 0-RTT"));
-            }
+            return self.on_multipath_frame(pi, now, i, frame);
         }
         if self.zero_rtt.rx
             && matches!(
@@ -1608,54 +1708,7 @@ impl Connection {
                     self.on_ack_frame(slot, pi, now, i, a)?;
                 }
             }
-            Frame::PathAck { path_id, ack } => {
-                let id = self.checked_path(path_id)?;
-                if let Some(slot) = self.paths.find(id) {
-                    self.on_ack_frame(slot, pi, now, i, ack)?;
-                }
-            }
-            Frame::PathAbandon {
-                path_id,
-                error_code,
-            } => {
-                let id = self.checked_path(path_id)?;
-                self.on_path_abandon(now, id, error_code.get());
-            }
-            Frame::PathStatusBackup { path_id, sequence } => {
-                let id = self.checked_path(path_id)?;
-                self.on_path_status(id, sequence.get(), true);
-            }
-            Frame::PathStatusAvailable { path_id, sequence } => {
-                let id = self.checked_path(path_id)?;
-                self.on_path_status(id, sequence.get(), false);
-            }
-            Frame::PathNewConnectionId {
-                path_id,
-                sequence,
-                retire_prior_to,
-                cid,
-                reset_token,
-            } => {
-                let id = self.checked_path(path_id)?;
-                let (seq, prior) = (sequence.get(), retire_prior_to.get());
-                self.on_new_connection_id(id, seq, prior, cid, reset_token)?;
-            }
-            Frame::PathRetireConnectionId { path_id, sequence } => {
-                let id = self.checked_path(path_id)?;
-                self.on_retire_connection_id(id, sequence.get())?;
-            }
-            Frame::MaxPathId(max) => self.on_max_path_id(max.get())?,
-            // MAX_PATH_ID is repeated until it arrives, so there is nothing to do.
-            Frame::PathsBlocked(max) => {
-                self.checked_path(max)?;
-            }
-            Frame::PathCidsBlocked {
-                path_id,
-                next_sequence,
-            } => {
-                let id = self.checked_path(path_id)?;
-                self.on_path_cids_blocked(id, next_sequence.get())?;
-            }
+            _ if frame.is_multipath() => {} // handled above
             Frame::Crypto { offset, data } => {
                 let sp = &mut self.spaces[i];
                 if offset.get() + data.len() as u64
@@ -2357,6 +2410,7 @@ impl Connection {
             }
         }
         self.stats.packets_lost += lost.len() as u64;
+        self.paths[pi].packets_lost += lost.len() as u64;
         for p in &lost {
             if p.cookie == 2 && self.paths[pi].sent_frames.take_mark(p.pn) {
                 self.paths[pi].ecn.lost += 1;
@@ -2373,8 +2427,12 @@ impl Connection {
         }
         for p in &lost {
             if let Some(recs) = self.paths[pi].sent_frames.remove(&(p.cookie, p.pn)) {
+                let rescued = recs.rescued;
                 for r in recs {
-                    self.on_rec_lost(pi, p.cookie as usize, r);
+                    // What was rescued is on its way again, except probes, which never are.
+                    if !rescued || matches!(r, Rec::MtuProbe(_)) {
+                        self.on_rec_lost(pi, p.cookie as usize, r);
+                    }
                 }
             }
         }
@@ -2517,12 +2575,14 @@ impl Connection {
                 }
                 continue;
             }
+            min(self.health_timer(s));
             min(p.recovery.loss_detection_timer());
             min(p.pacer_wake);
             if let Some(p) = &p.probe {
                 min(Some(p.resend_at.min(p.deadline)));
             }
-            if s == 0 || can_send(s) {
+            let via = if self.acks_elsewhere(s) { self.main } else { s };
+            if via == 0 || can_send(via) {
                 min(p.pn.ack_deadline);
             }
         }
@@ -2610,12 +2670,17 @@ impl Connection {
         }
         if self.keep_alive_deadline().is_some_and(|t| now >= t) {
             self.pending.ping = true;
+            self.last_use = now;
         }
         let mut from = 0;
         while let Some(s) = self.paths.next_slot(from) {
             from = s + 1;
             if self.paths[s].closing.is_none() {
                 self.on_loss_timer(s, now);
+                self.on_health_timer(s, now);
+            }
+            if self.matches_closing() {
+                return;
             }
         }
     }
@@ -2933,6 +2998,15 @@ impl Connection {
     /// I/O layer never named one.
     pub fn tx_local(&self) -> Option<SocketAddr> {
         self.tx_local
+    }
+
+    /// Whether connection IDs or reset tokens have changed since they were last polled.
+    #[inline]
+    pub(crate) fn ids_changed(&self) -> bool {
+        !(self.new_local_out.is_empty()
+            && self.retired_out.is_empty()
+            && self.new_peer_tokens.is_empty()
+            && self.retired_peer_tokens.is_empty())
     }
 
     /// A connection ID we issued, to route to this connection.
@@ -3653,7 +3727,7 @@ impl Connection {
         if self.state != State::Established || !self.confirmed || self.spaces[2].send.is_none() {
             return None;
         }
-        if !self.paths[pi].validated {
+        if !self.usable(pi) {
             return None;
         }
         let size = self.next_probe_size(pi)?;
@@ -3719,10 +3793,11 @@ impl Connection {
         if self.state == State::Closing {
             return main && self.close_pending && self.close_level() == Some(i);
         }
-        if self.pn(pi, i).ack_due(now) || self.pn(pi, i).probe > 0 {
+        let own_acks = i < 2 || !self.acks_elsewhere(pi);
+        if own_acks && self.pn(pi, i).ack_due(now) || self.pn(pi, i).probe > 0 {
             return true;
         }
-        if i == 2 && main && self.closing_with_ack(now).next().is_some() {
+        if i == 2 && self.paths.several() && self.acks_of_others_wait(pi, now) {
             return true;
         }
         if !self.can_send_eliciting(pi) {
@@ -3743,12 +3818,25 @@ impl Connection {
                         || self.streams_have_data()))
     }
 
-    /// Closing paths with packets to acknowledge: that happens on the path in use.
-    fn closing_with_ack(&self, now: Instant) -> impl Iterator<Item = usize> {
-        self.paths.slots().filter(move |&s| {
-            let p = &self.paths[s];
-            p.closing.is_some() && p.pn.ack_due(now)
-        })
+    /// Whether an ACK of another path is to go out on the one in slot `pi`.
+    #[inline(never)]
+    fn acks_of_others_wait(&self, pi: usize, now: Instant) -> bool {
+        pi == self.main && self.others_to_ack(now).next().is_some()
+            || self.acks_to_repeat(pi).next().is_some()
+    }
+
+    /// Paths with packets to acknowledge on the path in use, because they are closing.
+    fn others_to_ack(&self, now: Instant) -> impl Iterator<Item = usize> {
+        self.paths
+            .slots()
+            .filter(move |&s| self.acks_elsewhere(s) && self.paths[s].pn.ack_due(now))
+    }
+
+    /// Paths whose last ACK is to be repeated on the path in slot `via`.
+    fn acks_to_repeat(&self, via: usize) -> impl Iterator<Item = usize> {
+        self.paths
+            .slots()
+            .filter(move |&s| s != via && self.paths[s].ack_again && self.ack_carrier(s) == via)
     }
 
     /// Produce the next UDP datagram to send into `buf`; returns its length. It goes to
@@ -3766,24 +3854,47 @@ impl Connection {
                 return Some(n);
             }
             // What belongs to one path goes first, then everything else on the path in use.
-            let mut from = 0;
-            while let Some(s) = self.paths.next_slot(from) {
-                from = s + 1;
-                if s != self.main
-                    && self.paths[s].closing.is_none()
-                    && let Some(n) = self.transmit_on(s, now, buf)
-                {
-                    return Some(n);
-                }
+            if self.paths.several()
+                && let Some(n) = self.transmit_on_others(now, buf)
+            {
+                return Some(n);
             }
             if self.paths[self.main].closing.is_some() {
                 return None; // no path left
             }
         }
-        self.transmit_on(self.main, now, buf)
+        if self.main == 0 {
+            self.transmit_on(0, now, buf)
+        } else {
+            self.transmit_on_slot(self.main, now, buf)
+        }
+    }
+
+    /// The next datagram of a path other than the one in use.
+    #[inline(never)]
+    fn transmit_on_others(&mut self, now: Instant, buf: &mut [u8]) -> Option<usize> {
+        let mut from = 0;
+        while let Some(s) = self.paths.next_slot(from) {
+            from = s + 1;
+            if s != self.main
+                && self.paths[s].closing.is_none()
+                && let Some(n) = self.transmit_on_slot(s, now, buf)
+            {
+                return Some(n);
+            }
+        }
+        None
     }
 
     /// The next datagram of the path in slot `pi`.
+    #[inline(never)]
+    fn transmit_on_slot(&mut self, pi: usize, now: Instant, buf: &mut [u8]) -> Option<usize> {
+        self.transmit_on(pi, now, buf)
+    }
+
+    // Always inlined, so that the copy for path 0, which carries nearly all traffic, is compiled
+    // for a constant slot. That saves about 2% of the CPU time per datagram.
+    #[inline(always)]
     fn transmit_on(&mut self, pi: usize, now: Instant, buf: &mut [u8]) -> Option<usize> {
         let budget = self.amplification_budget(pi);
         let limit = self.paths[pi].mtu.min(buf.len()).min(budget);
@@ -3990,6 +4101,10 @@ impl Connection {
             }
         }
         self.stats.packets_sent += 1;
+        self.paths[pi].packets_sent += 1;
+        if std::mem::take(&mut self.in_use) {
+            self.last_use = now;
+        }
         let in_flight = eliciting || padded;
         if mtu_probe {
             self.paths[pi].recovery.on_mtu_probe_sent(
@@ -4034,7 +4149,14 @@ impl Connection {
         let room = |w: &Writer<'_>| end.saturating_sub(w.position());
         while let Some(d) = self.datagrams_out.front() {
             if room(w) < d.len() + 4 {
-                break;
+                if d.len() + 40 <= self.paths[self.main].mtu {
+                    break;
+                }
+                // It fitted when it was queued. Now it never will, and it would block the rest.
+                self.stats.datagrams_too_large += 1;
+                self.datagrams_out_bytes -= d.len();
+                self.datagrams_out.pop_front();
+                continue;
             }
             let _ = w.u8(0x31);
             let _ = w.varint_u64(d.len() as u64);
@@ -4116,6 +4238,7 @@ impl Connection {
                 self.events.push_back(Event::StreamDrained(id));
             }
         }
+        self.in_use |= eliciting;
         eliciting
     }
 
@@ -4180,16 +4303,11 @@ impl Connection {
             return true;
         }
 
-        self.fill_ack(pi, i, w, end, now);
-        if i == 2 && pi == self.main {
-            loop {
-                let Some(s) = self.closing_with_ack(now).next() else {
-                    break;
-                };
-                if !self.fill_ack(s, 2, w, end, now) {
-                    break;
-                }
-            }
+        if i < 2 || !self.acks_elsewhere(pi) {
+            self.fill_ack(pi, i, w, end, now, false);
+        }
+        if i == 2 && self.paths.several() {
+            self.fill_acks_of_others(pi, w, end, now);
         }
 
         // CRYPTO
@@ -4230,9 +4348,34 @@ impl Connection {
         eliciting
     }
 
+    /// The ACKs of other paths that go out on the one in slot `pi`.
+    #[inline(never)]
+    fn fill_acks_of_others(&mut self, pi: usize, w: &mut Writer<'_>, end: usize, now: Instant) {
+        if pi == self.main {
+            loop {
+                let Some(s) = self.others_to_ack(now).next() else {
+                    break;
+                };
+                if !self.fill_ack(s, 2, w, end, now, false) {
+                    break;
+                }
+            }
+        }
+        loop {
+            let Some(s) = self.acks_to_repeat(pi).next() else {
+                break;
+            };
+            if !self.fill_ack(s, 2, w, end, now, true) && end - w.position() < MIN_DATAGRAM {
+                break; // no room; next time
+            }
+            self.paths[s].ack_again = false;
+        }
+    }
+
     /// Acknowledge what level `i` of the path in slot `pi` received, if there is anything
     /// unacknowledged: an ACK riding in a packet we send anyway costs a few bytes, and some
-    /// peers wait for it before their next request.
+    /// peers wait for it before their next request. With `again` the last one is repeated, and one
+    /// that is due on the path itself stays due.
     fn fill_ack(
         &mut self,
         pi: usize,
@@ -4240,9 +4383,10 @@ impl Connection {
         w: &mut Writer<'_>,
         end: usize,
         now: Instant,
+        again: bool,
     ) -> bool {
         if !self.pn(pi, i).recv_pns.is_empty()
-            && (self.pn(pi, i).ack_due(now) || self.pn(pi, i).ack_eliciting_unacked > 0)
+            && (again || self.pn(pi, i).ack_due(now) || self.pn(pi, i).ack_eliciting_unacked > 0)
         {
             let id = self.paths[pi].id;
             let path_ack = i == 2 && self.multipath_active();
@@ -4282,9 +4426,11 @@ impl Connection {
                 && l <= end.saturating_sub(w.position())
             {
                 let _ = w.bytes(&tmp[..l]);
-                sp.ack_now = false;
-                sp.ack_deadline = None;
-                sp.ack_eliciting_unacked = 0;
+                if !again {
+                    sp.ack_now = false;
+                    sp.ack_deadline = None;
+                    sp.ack_eliciting_unacked = 0;
+                }
                 return true;
             }
         }
@@ -4417,7 +4563,9 @@ impl Connection {
             }
         }
         eliciting |= self.fill_challenge(pi, w, end);
-        eliciting |= self.fill_lifecycle_frames(w, end, recs);
+        if self.pending.paths.any() {
+            eliciting |= self.fill_lifecycle_frames(w, end, recs);
+        }
         // The path forms say which path an ID belongs to; the old ones mean path 0.
         let by_path = self.multipath_active();
         let head = if by_path { 2 + 4 } else { 1 };
