@@ -7,7 +7,8 @@ pub use multipath::{PathError, PathInfo, PathState};
 
 use crate::crypto::{DirKeys, TAG_LEN};
 use crate::path::{
-    ECN_TEST_PACKETS, LocalCid, Path, PathIds, PathProbe, Paths, PeerCid, PnState, Rec, RecList,
+    ECN_TEST_PACKETS, First, LocalCid, Path, PathIds, PathProbe, Paths, PeerCid, PnState, Rec,
+    RecList, Slot,
 };
 use crate::ranges::RangeSet;
 use crate::recvbuf::RecvBuf;
@@ -1146,7 +1147,11 @@ impl Connection {
             {
                 p.recv += total as u64;
             }
-            self.recv_packet(pi, now, i, &mut pkt[..plen], pn_offset, scid);
+            if pi == 0 {
+                self.recv_packet(First, now, i, &mut pkt[..plen], pn_offset, scid);
+            } else {
+                self.recv_packet_on_slot(pi, now, i, &mut pkt[..plen], pn_offset, scid);
+            }
             if new_path {
                 self.settle_new_path(pi, now, total);
             }
@@ -1329,7 +1334,8 @@ impl Connection {
         }
     }
 
-    fn recv_packet(
+    #[inline(never)]
+    fn recv_packet_on_slot(
         &mut self,
         pi: usize,
         now: Instant,
@@ -1338,6 +1344,19 @@ impl Connection {
         pn_offset: usize,
         peer_scid: ConnectionId,
     ) {
+        self.recv_packet(pi, now, i, pkt, pn_offset, peer_scid);
+    }
+
+    fn recv_packet(
+        &mut self,
+        slot: impl Slot,
+        now: Instant,
+        i: usize,
+        pkt: &mut [u8],
+        pn_offset: usize,
+        peer_scid: ConnectionId,
+    ) {
+        let pi = slot.get();
         let early = self.zero_rtt.rx;
         if i == 2 && !early && !self.handshake_done {
             // Overtook the end of the handshake (RFC 9001 section 5.7): the peer is not
@@ -1418,19 +1437,20 @@ impl Connection {
         }
         let data_len = pkt.len();
         let payload = &pkt[header_len..header_len + plain_len];
-        self.on_payload(pi, now, i, pn, payload, data_len);
+        self.on_payload(slot, now, i, pn, payload, data_len);
     }
 
     /// Act on the frames of an authenticated packet number `pn` in space `i`.
     fn on_payload(
         &mut self,
-        pi: usize,
+        slot: impl Slot,
         now: Instant,
         i: usize,
         pn: u64,
         payload: &[u8],
         data_len: usize,
     ) {
+        let pi = slot.get();
         let mut eliciting = false;
         let mut non_probing = false;
         let mut failure: Option<Fail> = None;
@@ -1491,7 +1511,7 @@ impl Connection {
         if std::mem::take(&mut self.in_use) {
             self.last_use = now;
         }
-        self.register_received(pi, i, pn, eliciting, now);
+        self.register_received(slot, i, pn, eliciting, now);
         if i == 2 && eliciting && self.paths.several() {
             self.note_arrival(pi);
         }
@@ -1512,7 +1532,15 @@ impl Connection {
         self.on_payload(pi, now, 2, pn, payload, payload.len() + 30);
     }
 
-    fn register_received(&mut self, pi: usize, i: usize, pn: u64, eliciting: bool, now: Instant) {
+    fn register_received(
+        &mut self,
+        slot: impl Slot,
+        i: usize,
+        pn: u64,
+        eliciting: bool,
+        now: Instant,
+    ) {
+        let pi = slot.get();
         let ecn_bits = self.cur_ecn;
         self.pn_mut(pi, i)
             .register(pn, eliciting, ecn_bits, i < 2, now);
@@ -1602,12 +1630,13 @@ impl Connection {
     /// slot `via`.
     fn on_ack_frame(
         &mut self,
-        pi: usize,
+        slot: impl Slot,
         via: usize,
         now: Instant,
         i: usize,
         a: AckFrame<'_>,
     ) -> Result<(), Fail> {
+        let pi = slot.get();
         let mut ranges: Vec<(u64, u64)> = Vec::new();
         for r in a.ranges() {
             ranges.push(r.map_err(|_| (FRAME_ENCODING_ERROR, "bad ACK ranges"))?);
@@ -1652,7 +1681,7 @@ impl Connection {
                 self.on_path_answer(pi, now, largest);
             }
         }
-        self.after_ack_or_loss(pi);
+        self.after_ack_or_loss(slot);
         Ok(())
     }
 
@@ -2405,7 +2434,8 @@ impl Connection {
 
     // ---- acknowledgements and loss ---------------------------------------------------------
 
-    fn after_ack_or_loss(&mut self, pi: usize) {
+    fn after_ack_or_loss(&mut self, slot: impl Slot) {
+        let pi = slot.get();
         let mut acked = std::mem::take(&mut self.scratch_acked);
         let mut lost = std::mem::take(&mut self.scratch_lost);
         acked.clear();
@@ -3456,7 +3486,8 @@ impl Connection {
 
     // ---- transmitting ---------------------------------------------------------------------
 
-    fn amplification_budget(&self, pi: usize) -> usize {
+    fn amplification_budget(&self, slot: impl Slot) -> usize {
+        let pi = slot.get();
         let conn = if self.address_validated {
             usize::MAX
         } else {
@@ -3735,7 +3766,8 @@ impl Connection {
     }
 
     /// Send a path MTU probe if the connection is ready for one (RFC 8899).
-    fn try_mtu_probe(&mut self, pi: usize, now: Instant, buf: &mut [u8]) -> Option<usize> {
+    fn try_mtu_probe(&mut self, slot: impl Slot, now: Instant, buf: &mut [u8]) -> Option<usize> {
+        let pi = slot.get();
         if self.state != State::Established || !self.confirmed || self.spaces[2].send.is_none() {
             return None;
         }
@@ -3743,13 +3775,13 @@ impl Connection {
             return None;
         }
         let size = self.next_probe_size(pi)?;
-        if buf.len().min(self.amplification_budget(pi)) < size
+        if buf.len().min(self.amplification_budget(slot)) < size
             || self.paths[pi].recovery.available() < size as u64
         {
             return None;
         }
         self.paths[pi].mtu_search.send = Some(size);
-        let n = self.write_packet(pi, 2, &mut buf[..size], now, Some(size));
+        let n = self.write_packet(slot, 2, &mut buf[..size], now, Some(size));
         self.paths[pi].mtu_search.send = None;
         let n = n?;
         self.note_sent(pi, n);
@@ -3758,7 +3790,8 @@ impl Connection {
     }
 
     /// Bytes per second to pace 1-RTT data at, once there is an RTT sample.
-    fn pacing_rate(&self, pi: usize) -> Option<u64> {
+    fn pacing_rate(&self, slot: impl Slot) -> Option<u64> {
+        let pi = slot.get();
         let rtt = self.paths[pi].recovery.rtt();
         if !rtt.has_sample() {
             return None;
@@ -3796,7 +3829,8 @@ impl Connection {
         h.buf.has_pending(credit)
     }
 
-    fn wants_to_send(&self, pi: usize, i: usize, now: Instant) -> bool {
+    fn wants_to_send(&self, slot: impl Slot, i: usize, now: Instant) -> bool {
+        let pi = slot.get();
         let sp = &self.spaces[i];
         if sp.send.is_none() {
             return false;
@@ -3876,7 +3910,7 @@ impl Connection {
             }
         }
         if self.main == 0 {
-            self.transmit_on(0, now, buf)
+            self.transmit_on(First, now, buf)
         } else {
             self.transmit_on_slot(self.main, now, buf)
         }
@@ -3907,20 +3941,21 @@ impl Connection {
     // Always inlined, so that the copy for path 0, which carries nearly all traffic, is compiled
     // for a constant slot. That saves about 2% of the CPU time per datagram.
     #[inline(always)]
-    fn transmit_on(&mut self, pi: usize, now: Instant, buf: &mut [u8]) -> Option<usize> {
-        let budget = self.amplification_budget(pi);
+    fn transmit_on(&mut self, slot: impl Slot, now: Instant, buf: &mut [u8]) -> Option<usize> {
+        let pi = slot.get();
+        let budget = self.amplification_budget(slot);
         let limit = self.paths[pi].mtu.min(buf.len()).min(budget);
         if limit < MIN_DATAGRAM {
             return None;
         }
-        if let Some(n) = self.try_mtu_probe(pi, now, buf) {
+        if let Some(n) = self.try_mtu_probe(slot, now, buf) {
             self.set_tx(pi);
             return Some(n);
         }
         let mut levels = [0usize; 3];
         let mut n_levels = 0;
         for i in 0..3 {
-            if self.wants_to_send(pi, i, now) {
+            if self.wants_to_send(slot, i, now) {
                 levels[n_levels] = i;
                 n_levels += 1;
             }
@@ -3948,7 +3983,7 @@ impl Connection {
             && self.paths[pi].pn.probe == 0
             && !self.paths[pi].pn.ack_due(now)
             && !(self.paths.several() && self.acks_of_others_wait(pi, now));
-        if paced && let Some(rate) = self.pacing_rate(pi) {
+        if paced && let Some(rate) = self.pacing_rate(slot) {
             let mtu = self.paths[pi].mtu as u64;
             if let Some(t) = self.paths[pi].pacer.delay(now, mtu, rate, mtu) {
                 self.paths[pi].pacer_wake = Some(t);
@@ -3981,7 +4016,7 @@ impl Connection {
             } else {
                 None
             };
-            if let Some(n) = self.write_packet(pi, i, &mut buf[off..limit], now, pad) {
+            if let Some(n) = self.write_packet(slot, i, &mut buf[off..limit], now, pad) {
                 off += n;
             }
         }
@@ -4009,7 +4044,8 @@ impl Connection {
 
     /// Occasionally leave a 1-RTT packet number unused so that acknowledging it exposes a peer
     /// that ACKs what it has not received (optimistic ACK attack).
-    fn maybe_skip_pn(&mut self, pi: usize, pn: u64) -> u64 {
+    fn maybe_skip_pn(&mut self, slot: impl Slot, pn: u64) -> u64 {
+        let pi = slot.get();
         let gap = || {
             let mut b = [0u8; 2];
             let _ = rand::fill(&mut b);
@@ -4032,15 +4068,16 @@ impl Connection {
 
     fn write_packet(
         &mut self,
-        pi: usize,
+        slot: impl Slot,
         i: usize,
         buf: &mut [u8],
         now: Instant,
         pad_to: Option<usize>,
     ) -> Option<usize> {
+        let pi = slot.get();
         let mut pn = self.pn(pi, i).next_pn;
         if i == 2 {
-            pn = self.maybe_skip_pn(pi, pn);
+            pn = self.maybe_skip_pn(slot, pn);
         }
         let pn_len = packet_number_len(pn, self.pn(pi, i).largest_acked);
         let cap = buf.len();
@@ -4076,7 +4113,7 @@ impl Connection {
             w.bytes(&pn.to_be_bytes()[8 - pn_len..]).ok()?;
             let header_len = w.position();
             let end = cap - TAG_LEN;
-            let eliciting = self.fill_frames(pi, i, &mut w, end, now, &mut recs);
+            let eliciting = self.fill_frames(slot, i, &mut w, end, now, &mut recs);
             let mut payload_len = w.position() - header_len;
             if payload_len == 0 {
                 return None;
@@ -4258,13 +4295,14 @@ impl Connection {
     /// Write frames for space `i`; returns whether any is ack-eliciting.
     fn fill_frames(
         &mut self,
-        pi: usize,
+        slot: impl Slot,
         i: usize,
         w: &mut Writer<'_>,
         end: usize,
         now: Instant,
         recs: &mut RecList,
     ) -> bool {
+        let pi = slot.get();
         let mut eliciting = false;
         let room = |w: &Writer<'_>| end.saturating_sub(w.position());
 
@@ -4317,7 +4355,7 @@ impl Connection {
         }
 
         if i < 2 || !self.acks_elsewhere(pi) {
-            self.fill_ack(pi, i, w, end, now, false);
+            self.fill_ack(slot, i, w, end, now, false);
         }
         if i == 2 && self.paths.several() {
             self.fill_acks_of_others(pi, w, end, now);
@@ -4347,7 +4385,7 @@ impl Connection {
         }
 
         if i == 2 && self.handshake_done {
-            eliciting |= self.fill_app_frames(pi, w, end, recs);
+            eliciting |= self.fill_app_frames(slot, w, end, recs);
         }
 
         // Probe: make sure the packet elicits an ACK.
@@ -4391,13 +4429,14 @@ impl Connection {
     /// that is due on the path itself stays due.
     fn fill_ack(
         &mut self,
-        pi: usize,
+        slot: impl Slot,
         i: usize,
         w: &mut Writer<'_>,
         end: usize,
         now: Instant,
         again: bool,
     ) -> bool {
+        let pi = slot.get();
         if !self.pn(pi, i).recv_pns.is_empty()
             && (again || self.pn(pi, i).ack_due(now) || self.pn(pi, i).ack_eliciting_unacked > 0)
         {
@@ -4452,11 +4491,12 @@ impl Connection {
 
     fn fill_app_frames(
         &mut self,
-        pi: usize,
+        slot: impl Slot,
         w: &mut Writer<'_>,
         end: usize,
         recs: &mut RecList,
     ) -> bool {
+        let pi = slot.get();
         let mut eliciting = false;
         let room = |w: &Writer<'_>| end.saturating_sub(w.position());
         let gate = self.can_send_eliciting(pi) || self.paths[pi].pn.probe > 0;
@@ -4491,24 +4531,20 @@ impl Connection {
             recs.push(Rec::MaxData);
             eliciting = true;
         }
-        let ids: Vec<u64> = self.pending.max_stream_data.iter().copied().collect();
-        for id in ids {
-            if room(w) < 17 {
-                break;
-            }
+        while room(w) >= 17
+            && let Some(id) = self.pending.max_stream_data.pop_first()
+        {
             let Some(max) = self
                 .streams
                 .get(&id)
                 .and_then(|s| s.recv.as_ref())
                 .map(|r| r.max)
             else {
-                self.pending.max_stream_data.remove(&id);
                 continue;
             };
             let _ = w.u8(0x11);
             let _ = w.varint_u64(id);
             let _ = w.varint_u64(max);
-            self.pending.max_stream_data.remove(&id);
             recs.push(Rec::MaxStreamData(id));
             eliciting = true;
         }
@@ -4529,12 +4565,9 @@ impl Connection {
                 eliciting = true;
             }
         }
-        let resets: Vec<u64> = self.pending.resets.iter().copied().collect();
-        for id in resets {
-            if room(w) < 25 {
-                break;
-            }
-            self.pending.resets.remove(&id);
+        while room(w) >= 25
+            && let Some(id) = self.pending.resets.pop_first()
+        {
             let Some(h) = self.streams.get_mut(&id).and_then(|s| s.send.as_mut()) else {
                 continue;
             };
@@ -4556,12 +4589,9 @@ impl Connection {
                 eliciting = true;
             }
         }
-        let stops: Vec<u64> = self.pending.stop_sendings.iter().copied().collect();
-        for id in stops {
-            if room(w) < 17 {
-                break;
-            }
-            self.pending.stop_sendings.remove(&id);
+        while room(w) >= 17
+            && let Some(id) = self.pending.stop_sendings.pop_first()
+        {
             if let Some(code) = self
                 .streams
                 .get(&id)

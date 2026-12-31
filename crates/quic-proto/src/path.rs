@@ -493,6 +493,33 @@ pub(crate) struct Closing {
     pub(crate) peer_done: bool,
 }
 
+/// The slot of the path a function works on.
+///
+/// The functions that run for every packet look at their path many times and take `impl Slot`, so
+/// they are compiled twice: for [`First`], where every lookup is a plain field access, and for a
+/// slot number. With the number alone, a connection with one path was about 2% slower.
+pub(crate) trait Slot: Copy {
+    fn get(self) -> usize;
+}
+
+/// The slot of the path the connection started on.
+#[derive(Clone, Copy)]
+pub(crate) struct First;
+
+impl Slot for First {
+    #[inline(always)]
+    fn get(self) -> usize {
+        0
+    }
+}
+
+impl Slot for usize {
+    #[inline(always)]
+    fn get(self) -> usize {
+        self
+    }
+}
+
 impl std::ops::Index<usize> for Paths {
     type Output = Path;
 

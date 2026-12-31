@@ -1,6 +1,14 @@
 quicst changelog
 ================
 
+Unreleased
+----------
+
+Changed
+  - Connections with one path get back most of what 0.6.0 cost them. Against 0.5.1, server CPU is
+    now about 2% higher (was 4 to 5%), and one connection at full speed over loopback 1 to 2%
+    slower (was 5 to 6%).
+
 0.6.0 (2026-12-30)
 ------------------
 
