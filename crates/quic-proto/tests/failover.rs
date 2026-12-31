@@ -716,3 +716,151 @@ fn paths_describes_every_path() {
     assert_eq!(server[1].remote, Some(net.links[1].addr));
     flow.finish(&mut net, secs(1));
 }
+
+/// PATH_ACK may be sent on any path (RFC 10069 section 3), and picoquic sends all of them on one.
+/// A path is still found to work again: the answer to a PATH_CHALLENGE comes back where it was
+/// asked, in a full-size datagram. So it does after an outage long enough for unanswered
+/// challenges to fill the congestion window.
+#[test]
+fn a_path_returns_although_its_acks_come_on_another() {
+    for outage in [1, 15, 18, 20, 22, 25] {
+        let mut net = with_standby(true);
+        let mut flow = Flow::frames(&mut net, true);
+        flow.run(&mut net, secs(1));
+        link(&mut net, 0, false);
+        // The server has noticed too, and asks as well.
+        let now = net.now;
+        net.server().path_down(now, 0).unwrap();
+        flow.run(&mut net, secs(outage));
+        assert_eq!(net.client.path_state(0), Some(PathState::Failed));
+        link(&mut net, 0, true);
+        net.links[0].least_s2c = 1200;
+        let before = net.client_events.len();
+        // At most a second until it is asked, a second on trial, and a round trip or two.
+        flow.run(&mut net, ms(2300));
+        assert!(
+            net.client_events[before..].contains(&Event::PathUsable(0)),
+            "after {outage} s"
+        );
+    }
+}
+
+/// That the peer hears us does not mean that we hear the peer.
+#[test]
+fn a_path_that_delivers_one_way_only_does_not_return() {
+    let mut net = with_standby(true);
+    let mut flow = Flow::frames(&mut net, true);
+    flow.run(&mut net, secs(1));
+    link(&mut net, 0, false);
+    flow.run(&mut net, secs(1));
+    net.links[0].up_c2s = true;
+    flow.run(&mut net, secs(8));
+    assert_eq!(net.client.path_state(0), Some(PathState::Failed));
+    assert_eq!(net.client.selected_path(), 1);
+}
+
+/// Nor for a path that stops delivering to us while on trial, when its ACKs come on another.
+#[test]
+fn a_trial_ends_when_the_answers_stop() {
+    let mut net = with_standby(true);
+    let mut flow = Flow::frames(&mut net, true);
+    // Each failure soon after a return doubles the time on trial: 1, 2 and then 4 s.
+    for _ in 0..3 {
+        assert_eq!(net.client.selected_path(), 0);
+        link(&mut net, 0, false);
+        flow.run(&mut net, secs(1));
+        assert_eq!(net.client.path_state(0), Some(PathState::Failed));
+        link(&mut net, 0, true);
+        if net
+            .client_events
+            .iter()
+            .filter(|e| **e == Event::PathFailed(0))
+            .count()
+            == 3
+        {
+            break;
+        }
+        flow.run(&mut net, secs(4));
+    }
+    net.links[0].least_s2c = 1200;
+    flow.run(&mut net, ms(2500));
+    assert_eq!(net.client.selected_path(), 1, "still on trial");
+    net.links[0].up_s2c = false;
+    flow.run(&mut net, secs(8));
+    assert_eq!(net.client.path_state(0), Some(PathState::Failed));
+    assert_eq!(net.client.selected_path(), 1);
+}
+
+/// A link gets slow, its path is suspected, and one side gives it up. ACKs still on their way must
+/// not bring the closed path back into use.
+#[test]
+fn a_suspect_path_can_be_abandoned() {
+    for by_server in [false, true] {
+        let mut net = with_standby(true);
+        let mut flow = Flow::frames(&mut net, true);
+        flow.run(&mut net, secs(1));
+        net.links[0].delay = ms(80);
+        while net.client.path_state(0) != Some(PathState::Suspect) {
+            flow.run(&mut net, ms(1));
+        }
+        flow.run(&mut net, ms(60));
+        assert_eq!(net.client.path_state(0), Some(PathState::Suspect));
+        let now = net.now;
+        let side = if by_server {
+            net.server()
+        } else {
+            &mut net.client
+        };
+        side.abandon_path(now, 0, 0).unwrap();
+        flow.run(&mut net, secs(2));
+        assert_eq!(net.client.selected_path(), 1, "by_server {by_server}");
+        assert!(flow.got + 10_000 > flow.written, "by_server {by_server}");
+    }
+}
+
+/// Wi-Fi may come back much slower than it was: farther away, or with a queue in the way. What
+/// the path was like before must not count against it, wherever the peer sends its ACKs.
+#[test]
+fn a_path_returns_slower_than_it_was() {
+    let rtts = [100, 120, 200, 400, 900, 1200, 1800];
+    for (rtt, acks_elsewhere) in rtts.into_iter().flat_map(|r| [(r, false), (r, true)]) {
+        let case = format!("{rtt} ms, ACKs elsewhere: {acks_elsewhere}");
+        let mut net = with_standby(true);
+        let mut flow = Flow::frames(&mut net, true);
+        flow.run(&mut net, secs(1));
+        link(&mut net, 0, false);
+        flow.run(&mut net, secs(2));
+        assert_eq!(net.client.path_state(0), Some(PathState::Failed));
+        net.links[0].delay = ms(rtt / 2);
+        link(&mut net, 0, true);
+        if acks_elsewhere {
+            net.links[0].least_s2c = 1200;
+        }
+        let before = net.client_events.len();
+        flow.run(&mut net, secs(10));
+        assert!(
+            net.client_events[before..].contains(&Event::PathUsable(0)),
+            "{case}"
+        );
+        if !acks_elsewhere {
+            flow.run(&mut net, secs(15));
+            assert_eq!(net.client.selected_path(), 0, "{case}");
+        }
+    }
+}
+
+/// The same without an outage: the path may be left for a while, but it is measured anew.
+#[test]
+fn a_path_that_gets_slower_stays_in_use() {
+    for rtt in [120, 200, 400, 600, 1200] {
+        let mut net = with_standby(true);
+        let mut flow = Flow::frames(&mut net, true);
+        flow.run(&mut net, secs(1));
+        net.links[0].delay = ms(rtt / 2);
+        flow.run(&mut net, secs(25));
+        assert_eq!(net.client.selected_path(), 0, "{rtt} ms");
+        let paths = net.client.paths();
+        let srtt = paths.iter().find(|p| p.id == 0).unwrap().rtt;
+        assert!(srtt >= ms(rtt * 8 / 10), "{rtt} ms: {srtt:?}");
+    }
+}

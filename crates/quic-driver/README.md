@@ -1,6 +1,6 @@
 # quicst-driver
 
-A blocking UDP driver for the `quicst-proto` engine: GSO and GRO batching, pacing wakeups and timers.
+A blocking UDP driver for the `quicst-proto` engine: GSO and GRO batching, pacing wakeups and timers, and one socket per network path for multipath QUIC (`Driver::bind_on`, `Driver::add_path_socket`).
 
 Part of [quicst](https://github.com/mondain/quicst), a QUIC library for Media over QUIC software. The API may change between minor versions before 1.0.
 

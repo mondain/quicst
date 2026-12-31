@@ -16,6 +16,8 @@ pub struct Link {
     pub up_s2c: bool,
     pub delay: Duration,
     pub mtu: usize,
+    /// Shorter datagrams from the server are dropped.
+    pub least_s2c: usize,
     /// Called with `from_client`; true drops the datagram.
     pub loss: Box<dyn FnMut(bool) -> bool>,
 }
@@ -70,6 +72,7 @@ impl MultiNet {
             up_s2c: true,
             delay: Duration::from_millis(25),
             mtu: 1500,
+            least_s2c: 0,
             loss: Box::new(|_| false),
         };
         Self {
@@ -138,7 +141,8 @@ impl MultiNet {
     fn put(&mut self, from_client: bool, link: usize, data: Vec<u8>) {
         let l = &mut self.links[link];
         let up = if from_client { l.up_c2s } else { l.up_s2c };
-        let kept = data.len() <= l.mtu && !(l.loss)(from_client) && up;
+        let sized = data.len() <= l.mtu && (from_client || data.len() >= l.least_s2c);
+        let kept = sized && !(l.loss)(from_client) && up;
         self.log.push(Sent {
             at: self.now,
             from_client,

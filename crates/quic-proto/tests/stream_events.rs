@@ -129,3 +129,70 @@ fn a_loss_that_needs_retransmission_drains_again() {
         "drained after the first pass and after retransmission: {drains}"
     );
 }
+
+/// Every datagram `$from` has to send now.
+macro_rules! datagrams {
+    ($from:expr, $now:expr) => {{
+        let mut all = vec![];
+        let mut buf = [0u8; 1500];
+        while let Some(n) = $from.poll_transmit($now, &mut buf) {
+            all.push(buf[..n].to_vec());
+        }
+        all
+    }};
+}
+
+/// A client whose question was answered with a bare FIN, which overtook the ACK of the question.
+/// `stop`: it asked the server not to answer. Returns the stream and whether it was closed.
+fn answered_before_acked(stop: bool) -> (Net, u64, bool) {
+    let mut net = Net::new();
+    assert!(net.run_until(Duration::from_secs(5), |n| {
+        n.client_events.contains(&Event::Connected) && n.server_events.contains(&Event::Connected)
+    }));
+    // What is left of the handshake; not longer, or the connection would idle out.
+    for _ in 0..4 {
+        net.step();
+    }
+    let id = net.client.open_stream(Dir::Bi).unwrap();
+    net.client.stream_write(id, b"question").unwrap();
+    net.client.stream_finish(id).unwrap();
+    let server = net.server.as_mut().unwrap();
+    for mut d in datagrams!(net.client, net.now) {
+        server.handle_datagram(net.now, &mut d);
+    }
+    if stop {
+        net.client.stream_stop_sending(id, 1).unwrap();
+    }
+    let now = net.now + Duration::from_millis(30);
+    server.handle_timeout(now);
+    let ack = datagrams!(server, now);
+    assert_eq!(ack.len(), 1);
+    server.stream_finish(id).unwrap();
+    let answer = datagrams!(server, now);
+    assert_eq!(answer.len(), 1);
+    for mut d in answer.into_iter().chain(ack) {
+        net.client.handle_datagram(now, &mut d);
+    }
+    let mut closed = false;
+    while let Some(e) = net.client.poll_event() {
+        closed |= e == Event::StreamClosed(id);
+    }
+    (net, id, closed)
+}
+
+/// Otherwise the application would find it unknown and never learn how it ended.
+#[test]
+fn a_stream_stays_until_its_end_was_read() {
+    let (mut net, id, closed) = answered_before_acked(false);
+    assert!(!closed);
+    let mut buf = [0u8; 8];
+    assert_eq!(net.client.stream_read(id, &mut buf), Ok((0, true)));
+    assert_eq!(net.client.stream_count(), 0);
+}
+
+#[test]
+fn a_stream_nobody_wants_to_read_does_not_stay() {
+    let (net, _, closed) = answered_before_acked(true);
+    assert!(closed);
+    assert_eq!(net.client.stream_count(), 0);
+}

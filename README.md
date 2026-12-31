@@ -10,19 +10,20 @@ quicst is a small QUIC v1 library written in Rust from the RFCs, with a C API an
 
 Version 0.5.1 (`docs/CHANGELOG.txt`). The API may change between minor versions (see Versioning and releases), and the code has not had an independent security review.
 
-- Interoperates with unmodified picoquic, msquic and kuic in both directions on the QUIC performance protocol (`tools/interop.sh`, 41 cases, including Retry, migration and key updates).
+- Interoperates with unmodified picoquic, msquic and kuic in both directions on the QUIC performance protocol (`tools/interop.sh`, 49 cases, including Retry, migration, key updates and, with picoquic, multipath).
 - Carries MoQ traffic between moqxr, libmoq and the red5 MoQ relay (see libmoq and moqxr integration).
 - Benchmarked against picoquic, msquic, kuic, mvfstr and imquic on one host over loopback (imquic, a layer on picoquic, only through an echo workload, since it does not speak the perf protocol); results, method and caveats are in `docs/BENCHMARKS.md`, with one page per run under `docs/benchmarks/`.
 - The parsers, the handshake and established connections are fuzzed with `cargo fuzz` (`fuzz/`; nightly Rust). The C API and JNI entry points are not.
 - Linux is the supported platform. macOS and Windows use a portable UDP fallback; their libraries build but have not been run.
 
-Implemented: TLS 1.3 through rustls (optional hybrid post-quantum key exchange), streams and datagrams with flow control, loss recovery with NewReno, CUBIC or BBR, pacing, ECN, path MTU discovery, key updates, connection migration and preferred address, Retry, Version Negotiation and Stateless Reset, session resumption, 0-RTT and NEW_TOKEN, reliable stream reset (a draft extension), and WebTransport over HTTP/3 (see WebTransport).
+Implemented: TLS 1.3 through rustls (optional hybrid post-quantum key exchange), streams and datagrams with flow control, loss recovery with NewReno, CUBIC or BBR, pacing, ECN, path MTU discovery, key updates, connection migration and preferred address, Retry, Version Negotiation and Stateless Reset, session resumption, 0-RTT and NEW_TOKEN, reliable stream reset (a draft extension), multipath with one path in use and others standing by (see Several network paths), and WebTransport over HTTP/3 (see WebTransport).
 
 Not implemented: a general HTTP/3 server or client, qlog, client certificates, post-quantum signatures.
 
 Known limits:
 
-- Performance has not been measured on a network interface or with impaired links.
+- Throughput has not been measured on a network interface or with impaired links; only the multipath failover time has, on virtual links.
+- Multipath does not add up the bandwidth of several links, and has not been tried on real Wi-Fi and cellular.
 - 0-RTT and preferred address have not been tested against other stacks, and reliable reset has not been proven against one.
 - Session tickets are per worker unless a shared ticket key is set.
 
@@ -39,6 +40,28 @@ quicst carries WebTransport over HTTP/3, as a server and a client, in Rust (`cra
 - Java (JNI): on when the ALPN list has `h3`; `QuicstServer.configureWebTransportNative(acceptedPaths, allowedOrigins)`.
 - One session per connection; no 0-RTT, WebTransport flow control, QPACK dynamic table or HTTP/2.
 - Tested: headless Chrome 159 and Firefox 162 (connect, stream, datagram, close; 20 of 20 each) and playback from a relay; `web-transport-quinn` as a client of our server (`interop/wt`); picoquic's WebTransport as client and server (draft-16). Draft-17 is tested only against ourselves: no other stack here offers it. Server-to-browser datagrams and data read by a browser on a bidirectional stream have not been exercised.
+
+## Several network paths
+
+A connection can keep a second path open, over another interface or address, and move to it when the first stops delivering (multipath QUIC, RFC 10069). It is meant for publishers on Wi-Fi with cellular behind it, and for relays joined by two links. One path carries the data; the others stand by.
+
+```rust
+let mut cfg = Config::default();
+cfg.max_paths = 2;                                      // on both sides; the default, 1, is off
+let mut driver = Driver::bind_on("0.0.0.0:0".parse()?, Some("wlan0"))?;
+// ... connect; once the connection is confirmed:
+let local = driver.add_path_socket("0.0.0.0:0".parse()?, Some("wwan0"))?;
+conn.open_path(now, Some(local), None, true)?;          // true: a backup
+```
+
+In C: `qs_config.max_paths`, `qs_bind_interface` and the `qs_path_*` calls. In Java: see `crates/quic-jni/README.md`. Applications with their own sockets pass each datagram's local address to the engine and send from the one it names.
+
+- **Mark cellular as a backup.** Traffic goes back from a backup to an unmarked path once that works again. Between two unmarked paths it stays where it is, so after a Wi-Fi outage it would stay on cellular.
+- **Tie each socket to an interface or a specific address**, the first one too. From a wildcard address the system may send both paths through one interface.
+- A path that goes silent is left after about one probe timeout. If the system tells you sooner that a link is gone, say so with `path_down`. A failed path is tested again and used once it has been stable for a second, or longer if it fails repeatedly.
+- Only a client opens paths; either side can close one, mark one as a backup or report one down.
+
+Limits: the peer must support RFC 10069 (picoquic does; no browser is known to, so WebTransport clients see no change). An address-validation token covers one address, so a client that comes back on its other address may get a Retry. If a relay's own interface fails, the client needs a second address of that relay to open a path to, and the relay must answer from it. Measured failover times are in `docs/benchmarks/2026-12-30-multipath-failover.md`.
 
 ## Quick start
 
@@ -92,7 +115,7 @@ The packages are named `quicst` and `quicst-*`; the directories of the latter ar
 - `crates/quic-wire` : our own `no_std`, dependency-free, `forbid(unsafe_code)` wire codec written from RFC 9000/9221 (varints, packet numbers, headers, frames, transport parameters), with RFC test vectors and never-panics tests.
 - `crates/quic-crypto` : packet protection from RFC 9001 on `rind`: Initial secrets, AEAD seal/open in place, header protection, key update, Retry integrity tag, with RFC test vectors. Key-exchange agnostic, so hybrid post-quantum TLS groups need no change here (see ADR-0003).
 - `crates/quic-udp` : batched UDP I/O (Linux GSO/GRO, one syscall per burst), the only crate of the engine stack with `unsafe` (the C API and JNI crates need it too, for the FFI boundary).
-- `crates/quic-proto` : the sans-I/O connection engine: handshake via rustls, Initial packets protected with `quicst-crypto`, coalesced packets, ACK generation, loss recovery through `quicst-recovery`, streams with flow control and stream-count credit, datagrams, close and idle timeout. Tested over an in-memory virtual-time network with up to 30% loss. Interop-tested against unmodified picoquic, msquic and kuic in both directions (`tools/interop.sh`, 41 cases, including Retry, NAT rebinding, migration and automatic key updates); follows and starts 1-RTT key updates (on a schedule, within the AEAD limits), probes the path MTU, paces sending, issues and retires connection IDs, validates and follows peer address changes (NAT rebinding, migration) and can migrate itself, and at the endpoint level answers with Retry (optional), Version Negotiation and Stateless Reset. Our native client/server pair does about 11 Gbit/s on loopback with batched I/O, pacing, path MTU probing and 8 MiB socket buffers (see docs/BENCHMARKS.md for the full matrix and caveats). Idle-connection memory is measured against picoquic, msquic, kuic and imquic with `tools/measure-idle.sh` (see docs/BENCHMARKS.md).
+- `crates/quic-proto` : the sans-I/O connection engine: handshake via rustls, Initial packets protected with `quicst-crypto`, coalesced packets, ACK generation, loss recovery through `quicst-recovery`, streams with flow control and stream-count credit, datagrams, close and idle timeout. Tested over an in-memory virtual-time network with up to 30% loss. Interop-tested against unmodified picoquic, msquic and kuic in both directions (`tools/interop.sh`, 49 cases, including Retry, NAT rebinding, migration and automatic key updates); follows and starts 1-RTT key updates (on a schedule, within the AEAD limits), probes the path MTU, paces sending, issues and retires connection IDs, validates and follows peer address changes (NAT rebinding, migration) and can migrate itself, and at the endpoint level answers with Retry (optional), Version Negotiation and Stateless Reset. Our native client/server pair does about 11 Gbit/s on loopback with batched I/O, pacing, path MTU probing and 8 MiB socket buffers (see docs/BENCHMARKS.md for the full matrix and caveats). Idle-connection memory is measured against picoquic, msquic, kuic and imquic with `tools/measure-idle.sh` (see docs/BENCHMARKS.md).
 - `crates/quic-driver` : blocking UDP driver for the engine (GSO/GRO batching with an adaptive batch cap, timer waits). Used by `quic-perf` and `quicst-capi`; applications with their own event loop skip it.
 - `crates/quic-capi` : C API (`include/quicst.h`; built into the library by `quic-clib`) for embedding in moqxr and the Java relay (via FFM/JNI). Polling style with no callbacks: either `qs_bind` + `qs_poll` (built-in driver) or sans-I/O `qs_input`/`qs_output`/`qs_timeout_ms`/`qs_on_timeout`; connections are 64-bit ids; streams, datagrams and events as in the engine. `tools/capi-test.sh` builds it and runs a C client/server smoke test, and checks the header as C11 and C++17. Stream priorities (`qs_stream_set_priority`), keep-alive and a thread-safe waker are in. Session tickets, 0-RTT (`enable_0rtt`, `qs_conn_early_data`) and NEW_TOKEN are in. WebTransport server and client are in (see WebTransport). Gaps: no client certificates.
 - `crates/quic-clib` : builds `quicst-capi` into the C library `quicst` (`libquicst.so`, `libquicst.dylib`, `quicst.dll`, plus the static library); not published to crates.io, because the name `quicst` there belongs to the Rust crate.

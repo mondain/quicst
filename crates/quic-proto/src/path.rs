@@ -567,6 +567,9 @@ pub(crate) struct Path {
     /// Where to go back to if the preferred address does not answer.
     pub(crate) fallback_addr: Option<SocketAddr>,
     pub(crate) probe: Option<PathProbe>,
+    /// What a path in trouble was asked with PATH_CHALLENGEs, and when, oldest first. Several, for
+    /// the answer may take longer than the time between two pings.
+    pub(crate) asked: Vec<([u8; 8], Instant)>,
     /// PATH_CHALLENGE to send.
     pub(crate) challenge: Option<[u8; 8]>,
     /// PATH_RESPONSE to send.
@@ -614,6 +617,7 @@ impl Path {
             prev_addr: None,
             fallback_addr: None,
             probe: None,
+            asked: Vec::new(),
             challenge: None,
             response: None,
         }

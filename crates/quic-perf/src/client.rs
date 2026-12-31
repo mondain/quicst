@@ -38,6 +38,8 @@ pub struct Report {
     pub elapsed: Duration,
     /// Per-request time from first write to server FIN, sorted ascending.
     pub latencies: Vec<Duration>,
+    /// Longest time without a byte of a response while one was awaited (our engine only).
+    pub longest_gap: Duration,
     pub connect_time: Duration,
     pub failed: Option<String>,
 }

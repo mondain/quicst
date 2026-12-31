@@ -15,6 +15,7 @@
 mod client;
 pub mod kuic_settings;
 pub mod own;
+pub mod paths;
 mod server;
 
 pub use client::{Client, ClientConfig, Report};

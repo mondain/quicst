@@ -1,6 +1,6 @@
 # Feature matrix
 
-Last updated 2026-12-15, for quicst 0.4.0. The sections up to the upstream audit are what quicst (our own engine, `crates/quic-proto` and friends) does today. The sections after it are the upstream audit from 2026-12-11 that the project started from, with its last column rewritten to say what happened.
+Last updated 2026-12-15, for quicst 0.4.0; the multipath row 2026-12-30. The sections up to the upstream audit are what quicst (our own engine, `crates/quic-proto` and friends) does today. The sections after it are the upstream audit from 2026-12-11 that the project started from, with its last column rewritten to say what happened.
 
 Claims are source-verified or covered by a named test; "not audited" means we did not look at that stack. Measured numbers live in `docs/BENCHMARKS.md` and carry its caveats (single shared host, wide error bars).
 
@@ -14,7 +14,7 @@ Claims are source-verified or covered by a named test; "not audited" means we di
 | Congestion control | NewReno (default), CUBIC, BBR (v1 state machine, ack-rate bandwidth estimate) | BBR3, CUBIC, GCC, SCReAM | BBR, CUBIC, NewReno | Choice per endpoint (`congestion_control`); benchmarks/2026-12-11-feature-checks.md "Congestion control choices". BBR on a real lossy link is unverified |
 | Pacing | Token bucket, `2 x cwnd / srtt` | yes | yes | Needed once GSO bursts were on |
 | GCC / SCReAM (real-time media) | No | Yes | No | |
-| Multipath (RFC 10069) | No | Negotiated, only path 0 runs | not documented | |
+| Multipath (RFC 10069) | Failover: one path in use, up to seven standing by; off by default. No use of several paths at once | Negotiated, only path 0 runs (0.1.2, the version we test with, does not offer it to us) | not documented | `quic-proto/tests/failover.rs`; interop with picoquic (draft 20) both ways; benchmarks/2026-12-30-multipath-failover.md |
 | Stream priority | Per-stream key (lower first), round robin within a key | Send groups, deficit round robin | Urgency + incremental | `qs_stream_set_priority`; moq5 bridge schedules by it |
 | DATAGRAM (RFC 9221) | Yes | Yes | Yes | |
 | Per-stream reports | Drained (send queue empty, opt-in), committed (all bytes and FIN acked), closed; `send_flushed` | not audited | not audited | `quic-proto/tests/stream_events.rs` |
@@ -54,7 +54,7 @@ Claims are source-verified or covered by a named test; "not audited" means we di
 
 | Peer | Result |
 |---|---|
-| picoquic, msquic | 41-case matrix passes, both directions, including Retry, key update at 500 packets, NAT rebinding, migration and a large ClientHello (`tools/interop.sh`); rerun on 2026-12-15 at 0.4.0; it also passes with the post-quantum build, where these two peers negotiate a classical group |
+| picoquic, msquic | 49-case matrix passes, both directions, including Retry, key update at 500 packets, NAT rebinding, migration and a large ClientHello (`tools/interop.sh`); rerun on 2026-12-15 at 0.4.0; it also passes with the post-quantum build, where these two peers negotiate a classical group |
 | kuic | Passes as client and server (Retry, key update) |
 | Bulk transfer, native pairs, 200 MB download | quicst 11.7 Gbit/s, mvfstr 11.1 (its own tperf, 5 s), kuic 10.1, msquic 9.0, picoquic 6.5, with GSO and 8 MiB socket buffers (benchmarks/2026-12-15-full-rerun-0.4.0.md). imquic cannot run this protocol; in an echo workload quicst does 5.9 Gbit/s on one connection and imquic 1.0 |
 | Idle memory per stream | quicst about 548 bytes, picoquic 548, imquic 579, kuic 714, msquic 5,303 (2026-12-15) |

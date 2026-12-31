@@ -11,13 +11,21 @@ use std::time::{Duration, Instant};
 use quicst_harness::certs::Identity;
 use quicst_harness::tls::{self, Trust};
 use quicst_harness::{BatchedUdpEndpoint, Node};
+use quicst_perf::paths::{Action, PathOptions};
 use quicst_perf::{ALPN, Client, ClientConfig, Server, kuic_settings};
 
 const USAGE: &str = "\
 usage:
   quic-perf server [--engine kuic|own] [--bind ADDR] [--verbose 1] [--workers N (own)]   (default 0.0.0.0:4433)
   quic-perf client [--engine kuic|own] --target HOST:PORT [--name SNI] [--streams N]
-                   [--up BYTES] [--down BYTES] (--count N | --duration SECS)
+                   [--up BYTES] [--down BYTES] (--count N | --duration SECS) [--interval MS (own)]
+
+Several network paths (own engine):
+  --max-paths N                         allow N paths; client and server
+  --local IP[%INTERFACE]                client: where the first socket is bound; needed with --path
+  --path IP[%INTERFACE][,backup]        client: open another path from there; repeatable
+  --at MS:down:ID, --at MS:abandon:ID   give up on a path that long after connecting; repeatable
+--interval launches a request every MS milliseconds, at most --streams at once.
 
 --engine own runs on this project's own QUIC engine (quicst-proto); kuic is the default.
 QUIC_PERF_CC=cubic|bbr picks the congestion controller (kuic: CUBIC when unset; own: NewReno,
@@ -76,7 +84,17 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             .strip_prefix("--")
             .ok_or(format!("unexpected argument {flag:?}"))?;
         let val = it.next().ok_or(format!("--{key} needs a value"))?;
-        opts.insert(key.to_string(), val.clone());
+        // Those that may be given several times are kept one to a line.
+        let several = matches!(key, "path" | "at");
+        opts.entry(key.to_string())
+            .and_modify(|v: &mut String| {
+                *v = if several {
+                    format!("{v}\n{val}")
+                } else {
+                    val.clone()
+                }
+            })
+            .or_insert_with(|| val.clone());
     }
     match mode.as_str() {
         "server" => server(&opts),
@@ -99,6 +117,8 @@ fn server(opts: &std::collections::HashMap<String, String>) -> Result<ExitCode, 
             opts.get("workers")
                 .and_then(|w| w.parse().ok())
                 .unwrap_or(1),
+            max_paths(opts)?,
+            &actions(opts)?,
         )?;
         return Ok(ExitCode::SUCCESS);
     }
@@ -151,6 +171,38 @@ fn server(opts: &std::collections::HashMap<String, String>) -> Result<ExitCode, 
     }
 }
 
+fn max_paths(opts: &std::collections::HashMap<String, String>) -> Result<u32, String> {
+    let n = opts.get("max-paths").map_or("1", String::as_str);
+    n.parse().map_err(|e| format!("--max-paths: {e}"))
+}
+
+fn each<T: std::str::FromStr<Err = String>>(v: Option<&String>) -> Result<Vec<T>, String> {
+    v.map_or("", String::as_str)
+        .lines()
+        .map(str::parse)
+        .collect()
+}
+
+fn actions(opts: &std::collections::HashMap<String, String>) -> Result<Vec<Action>, String> {
+    let mut a: Vec<Action> = each(opts.get("at"))?;
+    a.sort_by_key(|a| a.at);
+    Ok(a)
+}
+
+fn path_options(opts: &std::collections::HashMap<String, String>) -> Result<PathOptions, String> {
+    let interval = opts.get("interval").map(|i| i.parse());
+    Ok(PathOptions {
+        max_paths: max_paths(opts)?,
+        local: opts.get("local").map(|l| l.parse()).transpose()?,
+        more: each(opts.get("path"))?,
+        actions: actions(opts)?,
+        interval: interval
+            .transpose()
+            .map_err(|e| format!("--interval: {e}"))?
+            .map(Duration::from_millis),
+    })
+}
+
 fn client(opts: &std::collections::HashMap<String, String>) -> Result<ExitCode, String> {
     let target = opts.get("target").ok_or("--target is required")?;
     let remote = target
@@ -200,7 +252,7 @@ fn client(opts: &std::collections::HashMap<String, String>) -> Result<ExitCode, 
         return Err("give --count or --duration".into());
     }
     if opts.get("engine").is_some_and(|e| e == "own") {
-        let r = quicst_perf::own::run_client(cfg)?;
+        let r = quicst_perf::own::run_client(cfg, &path_options(opts)?)?;
         return Ok(print_report(&r));
     }
     let mut tls = tls::client_config(Trust::Insecure, &[ALPN]).map_err(|e| e.to_string())?;
@@ -247,11 +299,12 @@ fn print_report(r: &quicst_perf::Report) -> ExitCode {
         r.requests_per_sec(),
         r.connect_time.as_secs_f64() * 1e3
     );
-    for (label, p) in [("p50", 0.5), ("p95", 0.95), ("p99", 0.99)] {
+    for (label, p) in [("p50", 0.5), ("p95", 0.95), ("p99", 0.99), ("max", 1.0)] {
         if let Some(d) = r.percentile(p) {
             println!("{label}={:.2} ms", d.as_secs_f64() * 1e3);
         }
     }
+    println!("longest_gap={:.2} ms", r.longest_gap.as_secs_f64() * 1e3);
     if let Some(why) = &r.failed {
         eprintln!("FAILED: {why}");
         return ExitCode::FAILURE;

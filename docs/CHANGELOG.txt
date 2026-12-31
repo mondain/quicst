@@ -1,6 +1,42 @@
 quicst changelog
 ================
 
+Unreleased
+----------
+
+Added
+  - Multipath QUIC (RFC 10069) for failover: a connection keeps other network paths open and moves
+    to one within about a probe timeout when the path in use stops delivering. Off by default; set
+    max_paths above 1 on both sides. See "Several network paths" in the README.
+      Rust: Config::max_paths and path_keep_alive, Connection::open_path, abandon_path,
+      set_path_backup, path_down and paths, Event::PathUsable, PathFailed and PathClosed;
+      Driver::bind_on, add_path_socket and remove_path_socket.
+      C: qs_config.max_paths, qs_bind_interface, qs_path_*, qs_input_from, qs_output_to and three
+      events. Java (JNI): QuicstServer.configureMultipathNative and
+      QuicstClient.configureInterfaceNative, openPathNative and abandonPathNative.
+      For your own I/O: handle_datagram_on, tx_local and Connection::poll_retired_peer_token,
+      Endpoint::path_send_failed, UdpSocket::bind_on, bind_interface, interface and wait_any.
+  - Stats::datagrams_too_large: queued datagrams dropped because the path in use takes less.
+  - quic-perf: --max-paths, --local, --path, --at and --interval. tools/multipath-netns.sh measures
+    failover over two virtual links.
+
+Changed
+  - C: qs_config_default is now a macro that passes the size of the caller's struct to the new
+    qs_config_init, since qs_config has grown. Source code is unaffected. Programs built with an
+    older header keep working. The exported function qs_config_default still exists for them and
+    fills only the 0.5.1 fields: bindings that call it by name must call qs_config_init to use
+    max_paths.
+  - Connection::migrate returns false if the server's transport parameters forbid migration
+    (disable_active_migration, RFC 9000 section 9.1). It moved anyway before.
+
+Fixed
+  - A server no longer processes 1-RTT packets that arrive before its handshake is complete
+    (RFC 9001 section 5.7). It drops them, and the client sends them again.
+  - A stream that ended without data was forgotten if its end arrived before the acknowledgement of
+    our side: reading it then gave an unknown-stream error in place of the end.
+  - The buffers of the Initial and Handshake levels are released once the handshake is confirmed.
+    They stayed for the life of the connection.
+
 0.5.1 (2026-12-25)
 ------------------
 

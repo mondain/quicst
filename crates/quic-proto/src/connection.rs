@@ -510,6 +510,16 @@ struct RecvHalf {
     counted_closed: bool,
     /// RESET_STREAM_AT received: error code and the bytes to deliver first.
     reset_at: Option<Box<(u64, u64)>>,
+    /// The application was told that the stream ended.
+    end_read: bool,
+}
+
+impl RecvHalf {
+    /// Nothing more to deliver. The end counts as something to deliver, unless the application
+    /// has lost interest.
+    fn is_over(&self) -> bool {
+        self.reset || self.buf.is_finished() && (self.end_read || self.stop_sending.is_some())
+    }
 }
 
 struct Stream {
@@ -574,7 +584,7 @@ pub struct Connection {
     /// ECN codepoint it arrived with.
     cur_ecn: u8,
     /// Answer a PATH_CHALLENGE that came from an address that is not our path, alone and there.
-    probe_reply: Option<ProbeReply>,
+    probe_reply: Option<Box<ProbeReply>>,
     /// Size of the datagram being processed.
     cur_len: usize,
     reply_only: bool,
@@ -1814,13 +1824,13 @@ impl Connection {
                 _ if self.paths[pi].closing.is_some() => {} // nothing is sent there any more
                 (Some(from), Some(path)) if from != path => {
                     // Probing from another address: answer there, not on our path.
-                    self.probe_reply = Some(ProbeReply {
+                    self.probe_reply = Some(Box::new(ProbeReply {
                         slot: pi,
                         data: d,
                         to: from,
                         from: self.cur_local,
                         len: self.cur_len,
-                    });
+                    }));
                 }
                 _ => self.paths[pi].response = Some(d),
             },
@@ -1838,6 +1848,8 @@ impl Connection {
                     } else {
                         self.on_validated(pi);
                     }
+                } else if on_path {
+                    self.on_asked_answer(pi, now, d);
                 }
             }
             Frame::ConnectionClose(c) => {
@@ -1930,6 +1942,7 @@ impl Connection {
                 stop_sending: None,
                 counted_closed: false,
                 reset_at: None,
+                end_read: false,
             });
             self.streams.insert(sid, Box::new(Stream { send, recv }));
             self.events.push_back(Event::StreamOpened(sid));
@@ -2046,10 +2059,7 @@ impl Connection {
         let Some(s) = self.streams.get(&id) else {
             return;
         };
-        let recv_done = s
-            .recv
-            .as_ref()
-            .is_none_or(|r| r.buf.is_finished() || r.reset);
+        let recv_done = s.recv.as_ref().is_none_or(RecvHalf::is_over);
         let send_done = s.send.as_ref().is_none_or(|h| {
             if h.buf.reliable() > 0 {
                 h.reset == ResetState::Acked && h.buf.reliable_done()
@@ -2082,10 +2092,7 @@ impl Connection {
         let Some(s) = self.streams.get_mut(&id) else {
             return;
         };
-        let done_recv = s
-            .recv
-            .as_ref()
-            .is_some_and(|r| r.buf.is_finished() || r.reset);
+        let done_recv = s.recv.as_ref().is_some_and(RecvHalf::is_over);
         let done_send = s.send.as_ref().is_none_or(|h| h.buf.is_done());
         if done_recv
             && done_send
@@ -2385,6 +2392,9 @@ impl Connection {
         }
         sp.send = None;
         sp.recv = None;
+        // What they grew to for the handshake would stay for the life of the connection.
+        sp.crypto_tx = SendBuf::new();
+        sp.crypto_rx = RecvBuf::new();
         let pn = self.pn_mut(0, i);
         pn.ack_now = false;
         pn.ack_deadline = None;
@@ -3177,6 +3187,7 @@ impl Connection {
             stop_sending: None,
             counted_closed: false,
             reset_at: None,
+            end_read: false,
         });
         self.streams.insert(
             id,
@@ -3397,6 +3408,7 @@ impl Connection {
         let n = r.buf.read(out);
         // A pending reliable reset wins over the end of the stream: it is reported as a reset.
         let fin = r.buf.is_finished() && r.reset_at.is_none();
+        r.end_read |= fin;
         if r.buf.readable() == 0 {
             r.notified = false;
         }
@@ -3934,7 +3946,8 @@ impl Connection {
         let paced = *plan == [2]
             && self.state == State::Established
             && self.paths[pi].pn.probe == 0
-            && !self.paths[pi].pn.ack_due(now);
+            && !self.paths[pi].pn.ack_due(now)
+            && !(self.paths.several() && self.acks_of_others_wait(pi, now));
         if paced && let Some(rate) = self.pacing_rate(pi) {
             let mtu = self.paths[pi].mtu as u64;
             if let Some(t) = self.paths[pi].pacer.delay(now, mtu, rate, mtu) {

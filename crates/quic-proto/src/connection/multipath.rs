@@ -10,6 +10,10 @@ const PATH_UNSTABLE_OR_POOR: u64 = 0x3e76;
 /// Spare connection IDs the peer gets for an open path other than the first.
 const SPARE_CIDS: u64 = 1;
 
+/// Unanswered PATH_CHALLENGEs remembered for a path in trouble: with a ping a second, enough for
+/// round trips of several seconds.
+const ASKED_MAX: usize = 8;
+
 /// Why a path operation was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -516,6 +520,14 @@ impl Connection {
         r.silence_since().map(|t| t + r.pto_duration())
     }
 
+    /// When a path on trial has missed: it acknowledged nothing, or left a question unanswered. In
+    /// the second case it hears us, perhaps, but we do not hear it.
+    fn miss_at(&self, slot: usize) -> Option<Instant> {
+        let p = &self.paths[slot];
+        let asked = p.asked.first().map(|a| a.1 + p.recovery.pto_duration());
+        self.silent_at(slot).into_iter().chain(asked).min()
+    }
+
     /// When an open path needs [`Self::on_health_timer`].
     #[inline]
     pub(super) fn health_timer(&self, slot: usize) -> Option<Instant> {
@@ -536,7 +548,7 @@ impl Connection {
             Health::Suspect { until, .. } => Some(until),
             Health::Failed(f) => {
                 let trial = f.good_since.map(|t| t + self.paths[slot].hold.time());
-                let miss = f.good_since.and_then(|_| self.silent_at(slot));
+                let miss = f.good_since.and_then(|_| self.miss_at(slot));
                 [Some(f.next_ping), trial, miss, self.give_up_at(slot, &f)]
                     .into_iter()
                     .flatten()
@@ -586,7 +598,7 @@ impl Connection {
                     return;
                 }
                 if let Some(t) = f.good_since {
-                    if silent {
+                    if self.miss_at(slot).is_some_and(|t| now >= t) {
                         f.on_miss(next_pn);
                     } else if now >= t + self.paths[slot].hold.time() {
                         self.restore_path(slot, now);
@@ -594,8 +606,9 @@ impl Connection {
                     }
                 }
                 if f.ping_due(now) && self.in_use_at(now) {
-                    let pn = &mut self.paths[slot].pn;
-                    pn.probe = pn.probe.max(1);
+                    let p = &mut self.paths[slot];
+                    p.pn.probe = p.pn.probe.max(1);
+                    self.ask(slot, now);
                 }
                 self.paths[slot].health = Health::Failed(f);
             }
@@ -611,8 +624,42 @@ impl Connection {
             was_main: self.main == slot,
         };
         p.pn.probe = 2;
+        self.ask(slot, now);
         self.rescue(slot);
         self.choose_main();
+    }
+
+    /// Have the next packet on a path in trouble carry a PATH_CHALLENGE. The answer must come back
+    /// on the same path, while the peer may send its ACKs on any other (RFC 10069 section 3).
+    fn ask(&mut self, slot: usize, now: Instant) {
+        let p = &mut self.paths[slot];
+        if p.probe.is_some() {
+            return; // its address is being validated: that is the same question
+        }
+        let mut challenge = [0; 8];
+        rand::fill(&mut challenge).expect("system randomness");
+        if p.asked.len() == ASKED_MAX {
+            p.asked.remove(0);
+        }
+        p.asked.push((challenge, now));
+        p.challenge = Some(challenge);
+    }
+
+    /// A PATH_RESPONSE arrived on `slot` that no address validation was waiting for.
+    #[inline(never)]
+    pub(crate) fn on_asked_answer(&mut self, slot: usize, now: Instant, data: [u8; 8]) {
+        let p = &mut self.paths[slot];
+        let Some(i) = p.asked.iter().position(|a| a.0 == data) else {
+            return;
+        };
+        // The path may have become slower or faster than it was. ACKs do not tell, if they come
+        // on another path.
+        let rtt = now.saturating_since(p.asked[i].1);
+        p.recovery.on_rtt_measured(rtt);
+        // Earlier questions are not waited for any more.
+        p.asked.drain(..=i);
+        // Whatever was asked was asked since the path went quiet.
+        self.on_path_answer(slot, now, u64::MAX);
     }
 
     /// The path does not deliver.
@@ -654,12 +701,13 @@ impl Connection {
         }
     }
 
-    /// An ACK up to packet `newest` of `slot` arrived on that path. Only packets sent after the
-    /// path went quiet prove that it is back: older ones may have made it before. That another
-    /// path may have brought the same news already does not matter.
+    /// An ACK up to packet `newest` of `slot`, or the answer to a PATH_CHALLENGE, arrived on that
+    /// path. Only packets sent after the path went quiet prove that it is back: older ones may have
+    /// made it before. That another path may have brought the same news already does not matter.
     #[inline(never)]
     pub(super) fn on_path_answer(&mut self, slot: usize, now: Instant, newest: u64) {
-        if self.paths[slot].health == Health::Good {
+        // A closed path stays closed, whatever still comes in on it.
+        if self.paths[slot].health == Health::Good || self.paths[slot].closing.is_some() {
             return;
         }
         let p = &mut self.paths[slot];
@@ -677,7 +725,7 @@ impl Connection {
                 // It need not prove itself for long if nothing else works.
                 let main = self.main;
                 let silent = self.silent_at(main).is_some_and(|t| now >= t);
-                if self.paths[slot].closing.is_none() && (!self.usable(main) || silent) {
+                if !self.usable(main) || silent {
                     self.restore_path(slot, now);
                 }
             }
@@ -710,6 +758,7 @@ impl Connection {
         });
         p.probe = None;
         p.challenge = None;
+        p.asked = Vec::new();
         p.response = None;
         p.ping = false;
         p.pacer_wake = None;
@@ -725,7 +774,7 @@ impl Connection {
         self.pending.paths.statuses.remove(&id);
         self.pending.paths.cids_blocked.remove(&id);
         self.pending.paths.abandons.insert(id, code);
-        if self.probe_reply.is_some_and(|r| r.slot == slot) {
+        if self.probe_reply.as_ref().is_some_and(|r| r.slot == slot) {
             self.probe_reply = None;
         }
         // The other paths carry on with what this one had not delivered. A probe of its MTU is
