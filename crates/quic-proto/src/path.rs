@@ -181,6 +181,12 @@ impl SentFrames {
     pub(crate) fn clear_space(&mut self, space: usize) {
         self.spaces[space] = PnRing::default();
     }
+
+    /// The records of every packet of `space`, which is empty afterwards.
+    pub(crate) fn take_space(&mut self, space: usize) -> Vec<Rec> {
+        let ring = std::mem::take(&mut self.spaces[space]);
+        ring.slots.into_iter().flatten().flatten().collect()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -201,8 +207,18 @@ pub(crate) enum Rec {
     MaxStreamData(u64),
     MaxStreams(Dir),
     HandshakeDone,
-    NewCid(u64),
-    RetireCid(u64),
+    /// Path ID and sequence number.
+    NewCid(u32, u64),
+    RetireCid(u32, u64),
+    PathAbandon {
+        id: u32,
+        code: u64,
+    },
+    PathStatus {
+        id: u32,
+        seq: u64,
+    },
+    MaxPathId,
     /// A path MTU probe of this many bytes.
     MtuProbe(u32),
 }
@@ -218,10 +234,6 @@ pub(crate) struct EcnState {
     pub(crate) peer: [u64; 3],
     /// The datagram being built is being marked.
     pub(crate) marking: bool,
-    /// Codepoint for the datagram `poll_transmit` last returned.
-    pub(crate) tx: u8,
-    /// Codepoint the datagram being processed arrived with.
-    pub(crate) rx: u8,
     /// CE marks the peer reported.
     pub(crate) ce_seen: u64,
 }
@@ -239,8 +251,6 @@ impl EcnState {
             lost: 0,
             peer: [0; 3],
             marking: false,
-            tx: 0,
-            rx: 0,
             ce_seen: 0,
         }
     }
@@ -272,6 +282,8 @@ pub(crate) struct LocalCid {
 pub(crate) struct PeerCid {
     pub(crate) seq: u64,
     pub(crate) cid: ConnectionId,
+    /// The stateless reset token that came with it.
+    pub(crate) token: Option<[u8; 16]>,
 }
 
 /// A path whose address the peer has not yet proven (RFC 9000 section 8.2): until it echoes
@@ -292,8 +304,176 @@ pub(crate) struct PathProbe {
     pub(crate) size_only: bool,
 }
 
+/// The connection IDs of one path ID. They exist before the path is opened.
+pub(crate) struct PathIds {
+    pub(crate) local_cids: Vec<LocalCid>,
+    pub(crate) next_cid_seq: u64,
+    /// The peer's connection IDs we hold and do not use yet.
+    pub(crate) peer_cids: Vec<PeerCid>,
+    /// The peer's connection ID in use.
+    pub(crate) dcid: ConnectionId,
+    /// `None` until the path is opened.
+    pub(crate) dcid_seq: Option<u64>,
+    pub(crate) dcid_token: Option<[u8; 16]>,
+    pub(crate) retire_prior_to_seen: u64,
+    /// NEW_CONNECTION_ID frames accepted so far.
+    pub(crate) ncid_frames: u64,
+    /// The peer prefers that this path is not used.
+    pub(crate) peer_backup: bool,
+    /// Sequence number of the last status frame taken into account.
+    pub(crate) status_seq_rx: Option<u64>,
+}
+
+impl PathIds {
+    /// The IDs a handshake leaves path 0 with.
+    pub(crate) fn handshake(scid: ConnectionId, dcid: ConnectionId) -> Self {
+        Self {
+            local_cids: vec![LocalCid { seq: 0, cid: scid }],
+            next_cid_seq: 1,
+            dcid,
+            dcid_seq: Some(0),
+            ..Self::unused()
+        }
+    }
+
+    /// A path ID nothing has been exchanged for.
+    pub(crate) fn unused() -> Self {
+        Self {
+            local_cids: Vec::new(),
+            next_cid_seq: 0,
+            peer_cids: Vec::new(),
+            dcid: ConnectionId::EMPTY,
+            dcid_seq: None,
+            dcid_token: None,
+            retire_prior_to_seen: 0,
+            ncid_frames: 0,
+            peer_backup: false,
+            status_seq_rx: None,
+        }
+    }
+
+    /// Use the peer's spare connection ID at `at` from now on. Returns the sequence number and
+    /// the reset token of the one it replaces.
+    pub(crate) fn switch_to(&mut self, at: usize) -> (Option<u64>, Option<[u8; 16]>) {
+        let next = self.peer_cids.remove(at);
+        self.dcid = next.cid;
+        (
+            self.dcid_seq.replace(next.seq),
+            std::mem::replace(&mut self.dcid_token, next.token),
+        )
+    }
+}
+
+/// The open paths. A path keeps its slot while it exists; slot 0 is the path the connection
+/// started on, stored inline so that connections with one path need nothing more.
+pub(crate) struct Paths {
+    first: Path,
+    /// The first path was closed and forgotten; what is left in its slot means nothing.
+    first_gone: bool,
+    more: Vec<Option<Box<Path>>>,
+}
+
+impl Paths {
+    pub(crate) fn new(first: Path) -> Self {
+        Self {
+            first,
+            first_gone: false,
+            more: Vec::new(),
+        }
+    }
+
+    fn exists(&self, slot: usize) -> bool {
+        match slot {
+            0 => !self.first_gone,
+            n => self.more.get(n - 1).is_some_and(Option::is_some),
+        }
+    }
+
+    /// The slots in use, closing paths included.
+    pub(crate) fn slots(&self) -> impl Iterator<Item = usize> {
+        (0..=self.more.len()).filter(|&s| self.exists(s))
+    }
+
+    /// The slot in use at or after `from`: for loops that change the connection as they go.
+    pub(crate) fn next_slot(&self, from: usize) -> Option<usize> {
+        (from..=self.more.len()).find(|&s| self.exists(s))
+    }
+
+    /// The slot of path `id`.
+    pub(crate) fn find(&self, id: u32) -> Option<usize> {
+        self.slots().find(|&s| self[s].id == id)
+    }
+
+    pub(crate) fn insert(&mut self, path: Path) -> usize {
+        let path = Some(Box::new(path));
+        let free = self.more.iter().position(Option::is_none);
+        let at = free.unwrap_or(self.more.len());
+        match free {
+            Some(at) => self.more[at] = path,
+            None => self.more.push(path),
+        }
+        at + 1
+    }
+
+    /// Forget the path in `slot`; returns it, or for slot 0 what matters of it.
+    pub(crate) fn remove(&mut self, slot: usize) -> Option<Removed> {
+        if slot > 0 {
+            let p = self.more.get_mut(slot - 1)?.take()?;
+            return Some(Removed {
+                id: p.id,
+                ids: p.ids,
+            });
+        }
+        if std::mem::replace(&mut self.first_gone, true) {
+            return None;
+        }
+        Some(Removed {
+            id: self.first.id,
+            ids: std::mem::replace(&mut self.first.ids, PathIds::unused()),
+        })
+    }
+}
+
+/// What is left of a path that was removed.
+pub(crate) struct Removed {
+    pub(crate) id: u32,
+    pub(crate) ids: PathIds,
+}
+
+/// A path either side has abandoned.
+pub(crate) struct Closing {
+    /// Forget the path at this time.
+    pub(crate) drop_at: Instant,
+    /// The peer has abandoned it too.
+    pub(crate) peer_done: bool,
+}
+
+impl std::ops::Index<usize> for Paths {
+    type Output = Path;
+
+    #[inline]
+    fn index(&self, slot: usize) -> &Path {
+        match slot {
+            0 => &self.first,
+            n => self.more[n - 1].as_ref().expect("an open path"),
+        }
+    }
+}
+
+impl std::ops::IndexMut<usize> for Paths {
+    #[inline]
+    fn index_mut(&mut self, slot: usize) -> &mut Path {
+        match slot {
+            0 => &mut self.first,
+            n => self.more[n - 1].as_mut().expect("an open path"),
+        }
+    }
+}
+
 /// One network path of a connection.
 pub(crate) struct Path {
+    /// The path ID (RFC 10069); 0 is the path the connection started on.
+    pub(crate) id: u32,
     /// 1-RTT (and 0-RTT) packet numbers.
     pub(crate) pn: PnState,
     pub(crate) recovery: Recovery<AnyController>,
@@ -312,16 +492,18 @@ pub(crate) struct Path {
     pub(crate) first_pn_in_gen: Option<(u64, u64)>,
     /// Key generation we send with and the first packet number sent with it on this path.
     pub(crate) first_tx_in_gen: Option<(u64, u64)>,
-    pub(crate) local_cids: Vec<LocalCid>,
-    pub(crate) next_cid_seq: u64,
-    /// The peer's connection IDs we hold and do not use yet.
-    pub(crate) peer_cids: Vec<PeerCid>,
-    /// The peer's connection ID in use.
-    pub(crate) dcid: ConnectionId,
-    pub(crate) dcid_seq: u64,
-    pub(crate) retire_prior_to_seen: u64,
-    /// NEW_CONNECTION_ID frames accepted so far.
-    pub(crate) ncid_frames: u64,
+    pub(crate) ids: PathIds,
+    /// The peer has answered a full-size challenge (or this is the first path).
+    pub(crate) validated: bool,
+    pub(crate) closing: Option<Closing>,
+    /// The application wants this path used only when no other is usable.
+    pub(crate) backup: bool,
+    /// Sequence number of the last status sent.
+    pub(crate) status_seq_tx: Option<u64>,
+    /// Send a PING.
+    pub(crate) ping: bool,
+    /// Our address on this path, if the I/O layer told us.
+    pub(crate) local: Option<SocketAddr>,
     /// Where the peer is: its source address on this path.
     pub(crate) remote: Option<SocketAddr>,
     /// Address to go back to if a new one fails validation.
@@ -336,15 +518,16 @@ pub(crate) struct Path {
 }
 
 impl Path {
-    /// The path a connection starts on, with the connection IDs of the handshake.
+    /// A path with nothing sent or received on it yet.
     pub(crate) fn new(
-        scid: ConnectionId,
-        dcid: ConnectionId,
+        id: u32,
+        ids: PathIds,
         recovery: Recovery<AnyController>,
         mtu: usize,
         ecn: bool,
     ) -> Self {
         Self {
+            id,
             pn: PnState::new(),
             recovery,
             sent_frames: SentFrames::default(),
@@ -357,13 +540,13 @@ impl Path {
             skipped_pns: VecDeque::new(),
             first_pn_in_gen: Some((0, 0)),
             first_tx_in_gen: Some((0, 0)),
-            local_cids: vec![LocalCid { seq: 0, cid: scid }],
-            next_cid_seq: 1,
-            peer_cids: Vec::new(),
-            dcid,
-            dcid_seq: 0,
-            retire_prior_to_seen: 0,
-            ncid_frames: 0,
+            ids,
+            validated: true,
+            closing: None,
+            backup: false,
+            status_seq_tx: None,
+            ping: false,
+            local: None,
             remote: None,
             prev_addr: None,
             fallback_addr: None,

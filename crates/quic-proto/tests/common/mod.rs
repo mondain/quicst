@@ -8,6 +8,8 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
+pub mod multi;
+
 pub const ALPN: &[u8] = b"test";
 
 pub fn configs() -> (Arc<rustls::ClientConfig>, Arc<rustls::ServerConfig>) {

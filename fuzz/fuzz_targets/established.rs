@@ -1,7 +1,8 @@
 #![no_main]
 //! Two connected endpoints under a hostile schedule: arbitrary 1-RTT frames at either side,
 //! application calls on a handful of streams, and datagrams between the two delivered out of
-//! order, twice or not at all (which makes each side retransmit, split differently).
+//! order, twice or not at all (which makes each side retransmit, split differently). Half of the
+//! inputs negotiate multipath, and open and abandon paths.
 use libfuzzer_sys::fuzz_target;
 use quicst_harness::certs::Identity;
 use quicst_proto::{Config, Connection, Dir, Instant};
@@ -62,15 +63,17 @@ struct Pair {
 }
 
 impl Pair {
-    fn connect() -> Self {
+    fn connect(max_paths: u32) -> Self {
+        let mut cfg = Config::default();
+        cfg.max_paths = max_paths;
         let (ctls, stls) = tls();
         let mut now = Instant::from_micros(1_000_000);
         let name = ServerName::try_from("localhost").unwrap();
-        let mut client = Connection::client(Config::default(), ctls, name, now).unwrap();
+        let mut client = Connection::client(cfg.clone(), ctls, name, now).unwrap();
         let mut buf = vec![0u8; 2048];
         let n = client.poll_transmit(now, &mut buf).unwrap();
         let mut first = buf[..n].to_vec();
-        let mut server = Connection::server(Config::default(), stls, &first, now).unwrap();
+        let mut server = Connection::server(cfg, stls, &first, now).unwrap();
         server.handle_datagram(now, &mut first);
         let mut pair = Pair {
             now,
@@ -102,6 +105,29 @@ impl Pair {
         }
     }
 
+    /// A timer that has run must not ask to run again at once: a driver would spin.
+    fn check_timers(&mut self) {
+        let mut buf = vec![0u8; 2048];
+        for side in 0..2 {
+            let mut due = true;
+            for _ in 0..200 {
+                while let Some(n) = self.conn[side].poll_transmit(self.now, &mut buf) {
+                    if self.wire[1 - side].len() < 64 {
+                        self.wire[1 - side].push(buf[..n].to_vec());
+                    }
+                }
+                due = self.conn[side]
+                    .poll_timeout()
+                    .is_some_and(|t| t <= self.now);
+                if !due {
+                    break;
+                }
+                self.conn[side].handle_timeout(self.now);
+            }
+            assert!(!due, "the timer of side {side} is stuck");
+        }
+    }
+
     fn deliver(&mut self, side: usize, at: usize) {
         if at < self.wire[side].len() {
             let mut d = self.wire[side].remove(at);
@@ -120,7 +146,12 @@ impl Pair {
 
 fuzz_target!(|data: &[u8]| {
     let mut input = Input(data);
-    let mut pair = Pair::connect();
+    let max_paths = if input.byte().unwrap_or(0) & 1 == 0 {
+        1
+    } else {
+        3
+    };
+    let mut pair = Pair::connect(max_paths);
     let mut out = vec![0u8; 4096];
     let payload = [0x5au8; 8192];
     for _ in 0..256 {
@@ -198,6 +229,19 @@ fuzz_target!(|data: &[u8]| {
             }
             27 => {
                 let _ = pair.conn[side].migrate(pair.now);
+            }
+            28 => {
+                let _ = pair.conn[side].open_path(pair.now, None, None, arg & 1 == 0);
+            }
+            29 => {
+                let id = u32::from(arg & 7);
+                let _ = pair.conn[side].abandon_path(pair.now, id, u64::from(arg >> 3));
+            }
+            30 => {
+                let id = u32::from(arg & 7);
+                let _ = pair.conn[side].set_path_backup(id, arg & 8 == 0);
+                let _ = pair.conn[side].ping_path(id);
+                pair.check_timers();
             }
             _ => while pair.conn[side].poll_event().is_some() {},
         }

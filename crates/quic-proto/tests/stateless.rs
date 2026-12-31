@@ -358,6 +358,42 @@ fn a_restarted_server_resets_the_clients_connection() {
     );
 }
 
+/// RFC 9000 section 10.3.1: the token of a retired connection ID no longer resets anything. A
+/// server that has forgotten an old ID, or lost a delayed packet to another instance, still
+/// answers packets sent to it with that token.
+#[test]
+fn a_retired_reset_token_no_longer_closes_the_connection() {
+    let mut r = Rig::new(false);
+    r.run();
+    let mut buf = vec![0u8; 2048];
+    // One packet to the ID in use before moving to another, one to the ID after that.
+    let packets = [false, true].map(|migrate| {
+        if migrate {
+            assert!(r.client.migrate(r.ch, r.now));
+            r.run();
+        }
+        let c = r.client.connection(r.ch).unwrap();
+        let id = c.open_stream(Dir::Bi).unwrap();
+        c.stream_write(id, &[0u8; 300]).unwrap();
+        let (_, n) = r.client.poll_transmit(r.now, &mut buf).unwrap();
+        let packet = buf[..n].to_vec();
+        r.run();
+        packet
+    });
+    r.client_events();
+    for (mut packet, closes) in packets.into_iter().zip([false, true]) {
+        let mut other = Endpoint::new(Config::default(), Some(tls().1));
+        other.set_secret([7; 32]);
+        other.handle_datagram(r.now, r.caddr, &mut packet);
+        let (_, m) = other.poll_transmit(r.now, &mut buf).unwrap();
+        r.client.handle_datagram(r.now, r.saddr, &mut buf[..m]);
+        let later = Instant::from_micros(r.now.as_micros() + 5_000_000);
+        r.client.handle_timeout(later);
+        let reset = |e: &Event| matches!(e, Event::Closed(c) if c.reason.contains("reset"));
+        assert_eq!(r.client_events().iter().any(reset), closes);
+    }
+}
+
 #[test]
 fn tiny_packets_for_unknown_connections_get_no_reset() {
     let (_, stls) = tls();
