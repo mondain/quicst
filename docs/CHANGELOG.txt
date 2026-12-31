@@ -1,8 +1,8 @@
 quicst changelog
 ================
 
-Unreleased
-----------
+0.6.0 (2026-12-30)
+------------------
 
 Added
   - Multipath QUIC (RFC 10069) for failover: a connection keeps other network paths open and moves
@@ -30,6 +30,8 @@ Changed
     (disable_active_migration, RFC 9000 section 9.1). It moved anyway before.
   - A stream stopped with stream_stop_sending (qs_stream_stop_sending) can be read only until all of
     it has arrived. It is then dropped, and reading it gives an unknown-stream error.
+  - Connections with one path cost more: 4 to 5% more server CPU, and one connection at full speed
+    over loopback is 5 to 6% slower (docs/benchmarks/2026-12-30-multipath-failover.md).
 
 Fixed
   - A server no longer processes 1-RTT packets that arrive before its handshake is complete
